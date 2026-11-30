@@ -12,6 +12,7 @@ extension TaskLabelColor {
 }
 
 struct ChecklistPane: View {
+    @EnvironmentObject private var bobot: BobotStore
     @ObservedObject var store: AppStore
     let openTask: (UUID) -> Void
     let focusRequest: Int
@@ -28,9 +29,6 @@ struct ChecklistPane: View {
         get { viewState.showLabels }
         nonmutating set { viewState.showLabels = newValue }
     }
-    private func entries(for horizon: TaskHorizon, at now: Date) -> [ChecklistEntry] {
-        ActiveChecklist(tasks: store.tasks, collapsedParents: [], now: now).entries(for: horizon)
-    }
 
     var body: some View {
         TaskRetentionClock(tasks: store.tasks) { now in
@@ -39,7 +37,14 @@ struct ChecklistPane: View {
     }
 
     private func content(at now: Date) -> some View {
-        ZStack {
+        let baseChecklist = ActiveChecklist(tasks: store.tasks, collapsedParents: [], now: now)
+        let shortRows = baseChecklist.entries(for: .shortTerm)
+        let longRows = baseChecklist.entries(for: .longerTerm)
+        let visibleChecklist = collapsedParents.isEmpty ? baseChecklist : ActiveChecklist(tasks: store.tasks, collapsedParents: collapsedParents, now: now)
+        let shortVisibleIDs = collapsedParents.isEmpty ? Set(shortRows.map(\.id)) : Set(visibleChecklist.entries(for: .shortTerm).map(\.id))
+        let longVisibleIDs = collapsedParents.isEmpty ? Set(longRows.map(\.id)) : Set(visibleChecklist.entries(for: .longerTerm).map(\.id))
+        let hierarchyValue = (shortRows + longRows).map { "\($0.id)-\($0.depth)" }
+        return ZStack {
             if showLabels {
                 TaskLabelManager(store: store) { showLabels = false }
                     .transition(navigationTransition)
@@ -75,16 +80,15 @@ struct ChecklistPane: View {
                                         .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundColor(accent)
                                 }.padding(.horizontal, 9).padding(.vertical, 22)
                             } else {
-                                section(.shortTerm, at: now, scrollProxy: scrollProxy)
-                                section(.longerTerm, at: now, scrollProxy: scrollProxy)
+                                section(.shortTerm, rows: shortRows, visibleIDs: shortVisibleIDs, scrollProxy: scrollProxy)
+                                section(.longerTerm, rows: longRows, visibleIDs: longVisibleIDs, scrollProxy: scrollProxy)
                                 if store.tasks.allSatisfy(\.completed) {
                                     Text("All checked. Completed tasks move to Past tasks after 24 hours.")
                                         .font(.system(size: 11)).foregroundColor(muted).padding(12)
                                 }
                             }
                         }
-                        .animation(TaskListMotion.hierarchy(reduced: reducedMotion), value:
-                            TaskHorizon.allCases.flatMap { entries(for: $0, at: now).map { "\($0.id)-\($0.depth)" } })
+                        .animation(TaskListMotion.hierarchy(reduced: reducedMotion), value: hierarchyValue)
                         .padding(.horizontal, 16).padding(.bottom, 12)
                     }
                     }
@@ -110,10 +114,8 @@ struct ChecklistPane: View {
         .onChange(of: focusRequest) { consumeFocusRequest() }
     }
 
-    private func section(_ horizon: TaskHorizon, at now: Date, scrollProxy: ScrollViewProxy) -> some View {
-        let rows = entries(for: horizon, at: now)
-        let visibleIDs = Set(ActiveChecklist(tasks: store.tasks, collapsedParents: collapsedParents, now: now)
-            .entries(for: horizon).map(\.id))
+    private func section(_ horizon: TaskHorizon, rows: [ChecklistEntry], visibleIDs: Set<UUID>,
+                         scrollProxy: ScrollViewProxy) -> some View {
         let inlineAnchor = inlineSubtaskAnchor(in: rows, visibleIDs: visibleIDs)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
@@ -132,8 +134,16 @@ struct ChecklistPane: View {
                 .animation(TaskListMotion.feedback(reduced: reducedMotion), value: drag.target == .list(horizon))
                 .onDrop(of: [.text], delegate: TaskRowDropDelegate(rowID: nil, horizon: horizon, store: store, drag: drag, didMove: revealMovedParent))
             ForEach(rows) { entry in
-                ChecklistRow(entry: entry, labels: store.labels.filter { entry.task.labelIDs.contains($0.id) },
+                let rowPlacement: TaskPlacement? = {
+                    switch drag.target {
+                    case .before(entry.id), .after(entry.id), .inside(entry.id): return drag.target
+                    default: return nil
+                    }
+                }()
+                let rowLabels = ActiveChecklist.labels(for: entry.task, from: store.labels)
+                ChecklistRow(entry: entry, labels: rowLabels,
                              collapsed: collapsedParents.contains(entry.id), reducedMotion: reducedMotion,
+                             agentMark: bobot.agentMark(for: entry.task),
                              dragProvider: { drag.provider(for: entry.id) },
                              toggleUser: { _ = store.setUserCompletion(id: entry.id, completed: !entry.task.completed) },
                              toggleChildren: {
@@ -142,7 +152,8 @@ struct ChecklistPane: View {
                              }, addSubtask: { beginInlineSubtask(under: entry.id) },
                              delete: entry.task.parentID == nil ? { _ = store.deleteTask(id: entry.id, includingSubtasks: true) } : nil,
                              open: { openTask(entry.id) })
-                .overlay(TaskDropIndicator(placement: drag.target, rowID: entry.id, depth: entry.depth, reducedMotion: reducedMotion))
+                .equatable()
+                .overlay(TaskDropIndicator(placement: rowPlacement, rowID: entry.id, depth: entry.depth, reducedMotion: reducedMotion))
                 .onDrop(of: [.text], delegate: TaskRowDropDelegate(rowID: entry.id, horizon: horizon, store: store, drag: drag, didMove: revealMovedParent))
                 .id(entry.id)
                 .modifier(TaskRowReveal(progress: visibleIDs.contains(entry.id) ? 1 : 0))
@@ -316,7 +327,6 @@ private struct TaskComposer: View {
             .onChange(of: store.labels.map(\.id)) { draft.reconcileLabels(available: Set(store.labels.map(\.id))) }
             .onChange(of: store.tasks) { draft.reconcileParent(tasks: store.tasks) }
             .onChange(of: draft.focusRequest) { consumeFocus() }
-            .onChange(of: focusContext.textDismissGeneration) { nameFocused = false }
     }
     private func submit() {
         guard !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -556,11 +566,12 @@ private struct TaskHistoryPane: View {
     }
 }
 
-private struct ChecklistRow: View {
+private struct ChecklistRow: View, Equatable {
     let entry: ChecklistEntry
     let labels: [TaskLabel]
     let collapsed: Bool
     let reducedMotion: Bool
+    let agentMark: AgentMarkState?
     let dragProvider: () -> NSItemProvider
     let toggleUser: () -> Void
     let toggleChildren: () -> Void
@@ -568,6 +579,15 @@ private struct ChecklistRow: View {
     let delete: (() -> Void)?
     let open: () -> Void
     @State private var hovered = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entry == rhs.entry &&
+        lhs.labels == rhs.labels &&
+        lhs.collapsed == rhs.collapsed &&
+        lhs.reducedMotion == rhs.reducedMotion &&
+        lhs.agentMark == rhs.agentMark &&
+        (lhs.delete != nil) == (rhs.delete != nil)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -604,6 +624,7 @@ private struct ChecklistRow: View {
                 BistButton(focusRadius: 4, action: toggleChildren) {
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .medium))
                         .rotationEffect(.degrees(collapsed ? 0 : 90))
+                        .animation(TaskListMotion.disclosure(reduced: reducedMotion), value: collapsed)
                         .foregroundColor(muted).frame(width: 22, height: 26).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("\(collapsed ? "Expand" : "Collapse") subtasks of \(entry.task.title)")
                     .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
@@ -632,7 +653,7 @@ private struct ChecklistRow: View {
                     .help("Add subtask")
                     .accessibilityLabel("Add subtask to \(entry.task.title)")
             }
-            AgentDoneMark(task: entry.task).frame(width: 32, height: 26)
+            AgentDoneMarkView(status: agentMark, title: entry.task.title).frame(width: 32, height: 26)
             if let delete {
                 BistButton(focusRadius: 4, action: delete) {
                     Image(systemName: "trash").font(.system(size: 9))
@@ -648,9 +669,7 @@ private struct ChecklistRow: View {
         .background(labels.first.map { $0.color.tint.opacity(hovered ? 0.22 : 0.15) } ?? (hovered ? surfaceHighlight.opacity(0.36) : .clear), in: RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.045)).frame(height: 0.5).padding(.leading, 38).allowsHitTesting(false) }
         .onHover { hovered = $0 }
-        .animation(TaskListMotion.disclosure(reduced: reducedMotion), value: collapsed)
         .animation(TaskListMotion.hierarchy(reduced: reducedMotion), value: entry.depth)
-        .animation(TaskListMotion.feedback(reduced: reducedMotion), value: hovered)
         .animation(reducedMotion ? nil : .easeOut(duration: 0.14), value: entry.task.completed)
     }
 }
@@ -722,8 +741,15 @@ private struct AgentDoneMark: View {
     let task: TaskItem
     @EnvironmentObject private var bobot: BobotStore
     var body: some View {
-        if bobot.agentAssigned(task) {
-            let status = bobot.agentCompletionStatus(for: task)
+        AgentDoneMarkView(status: bobot.agentMark(for: task), title: task.title)
+    }
+}
+
+private struct AgentDoneMarkView: View {
+    let status: AgentMarkState?
+    let title: String
+    var body: some View {
+        if let status {
             Group {
                 if status.done {
                     Image(systemName: "checkmark.seal.fill").font(.system(size: 12)).foregroundColor(accent)
@@ -732,7 +758,7 @@ private struct AgentDoneMark: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Agent completion for \(task.title)")
+            .accessibilityLabel("Agent completion for \(title)")
             .accessibilityValue(status.value)
             .accessibilityHint(status.hint)
         }

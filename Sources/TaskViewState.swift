@@ -20,7 +20,7 @@ final class ChecklistViewState: ObservableObject {
     }
 }
 
-struct ChecklistEntry: Identifiable {
+struct ChecklistEntry: Identifiable, Equatable {
     let task: TaskItem
     let depth: Int
     let hasChildren: Bool
@@ -74,6 +74,12 @@ struct ActiveChecklist {
         }
         candidates.forEach(collect)
         return Self.completedLast(flattened)
+    }
+
+    static func labels(for task: TaskItem, from allLabels: [TaskLabel]) -> [TaskLabel] {
+        guard !task.labelIDs.isEmpty else { return [] }
+        let ids = Set(task.labelIDs)
+        return allLabels.filter { ids.contains($0.id) }
     }
 
     static func completedLast(_ siblings: [TaskItem]) -> [TaskItem] {

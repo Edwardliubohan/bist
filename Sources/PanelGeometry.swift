@@ -268,7 +268,7 @@ struct CornerInteraction {
 
 /// Keep a visible keyboard focus indicator without leaving a ring after clicks.
 /// Input modality changes independently of which control currently owns focus.
-struct ButtonFocusPolicy {
+struct ButtonFocusPolicy: Equatable {
     private(set) var keyboardNavigation = false
 
     mutating func keyDown(code: UInt16) {

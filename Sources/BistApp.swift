@@ -16,9 +16,26 @@ final class PanelState: ObservableObject {
     }
     let focusContext = BistFocusContext()
     @Published var focusPolicy = ButtonFocusPolicy() {
-        didSet { focusContext.keyboardNavigation = focusPolicy.keyboardNavigation }
+        didSet {
+            if focusContext.keyboardNavigation != focusPolicy.keyboardNavigation {
+                focusContext.keyboardNavigation = focusPolicy.keyboardNavigation
+            }
+        }
     }
     var keyboardNavigation: Bool { focusPolicy.keyboardNavigation }
+    func pointerDown() {
+        if focusPolicy.keyboardNavigation { focusPolicy.pointerDown() }
+        if focusContext.keyboardNavigation { focusContext.keyboardNavigation = false }
+    }
+    func keyDown(code: UInt16) {
+        var policy = focusPolicy
+        policy.keyDown(code: code)
+        if policy != focusPolicy {
+            focusPolicy = policy
+        } else if policy.keyboardNavigation != focusContext.keyboardNavigation {
+            focusContext.keyboardNavigation = policy.keyboardNavigation
+        }
+    }
     @Published var isTransitioning = false
     @Published var reveal: Double = 0
     @Published var openSize = CornerLayout.expandedSize
@@ -133,7 +150,14 @@ final class FloatingPanel: NSPanel {
         DispatchQueue.main.async { [weak self] in self?.refreshTextInsertionPoint() }
     }
 
+    #if BIST_TESTING
+    var onSendEvent: ((NSEvent) -> Void)?
+    #endif
+
     override func sendEvent(_ event: NSEvent) {
+        #if BIST_TESTING
+        onSendEvent?(event)
+        #endif
         super.sendEvent(event)
         if event.type == .leftMouseDown { refreshTextInsertionPoint() }
     }
@@ -182,9 +206,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func updateResizeLimits(visibleFrame: CGRect) {
         let available = CornerLayout.frame(expanded: true, visibleFrame: visibleFrame,
             expandedSize: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)).size
-        panel.minSize = CGSize(width: min(CornerLayout.minimumExpandedSize.width, available.width),
-                               height: min(CornerLayout.minimumExpandedSize.height, available.height))
-        panel.maxSize = available
+        let minSize = CGSize(width: min(CornerLayout.minimumExpandedSize.width, available.width),
+                             height: min(CornerLayout.minimumExpandedSize.height, available.height))
+        if panel.minSize != minSize { panel.minSize = minSize }
+        if panel.maxSize != available { panel.maxSize = available }
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -193,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let size = panel.frame.size
         let previousSize = state.openSize
         let preferred = state.preferredOpenSize
-        state.openSize = size
+        if state.openSize != size { state.openSize = size }
         state.rememberOpenSize(CGSize(width: size.width == previousSize.width ? preferred.width : size.width,
                                       height: size.height == previousSize.height ? preferred.height : size.height))
         surface?.frame = CGRect(origin: .zero, size: size)
@@ -229,10 +254,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applyDraggedFrame(_ frame: CGRect, visibleFrame: CGRect) {
         updatingPanelFrame = true
         defer { updatingPanelFrame = false }
-        if draggingExpanded { state.openSize = frame.size }
+        if draggingExpanded && state.openSize != frame.size { state.openSize = frame.size }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        panel.setFrame(frame, display: false)
+        if panel.frame.size == frame.size {
+            if panel.frame.origin != frame.origin {
+                panel.setFrameOrigin(frame.origin)
+            }
+        } else {
+            panel.setFrame(frame, display: false)
+        }
         let bounds = CGRect(origin: .zero, size: frame.size)
         let contentSize = draggingExpanded ? frame.size : state.openSize
         if let surface, surface.presentationRect != bounds || surface.contentSize != contentSize {
@@ -289,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard var drag = compactDrag else { return false }
         if event.type == .leftMouseDragged || event.type == .leftMouseUp {
             if let origin = drag.update(pointer: pointer) {
-                preview.cancel()
+                if !draggingExpanded { preview.cancel() }
                 updateDraggedFrame(origin, pointer: pointer)
             }
             if event.type == .leftMouseUp {
@@ -304,12 +335,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func focusForPointer(_ event: NSEvent) {
         guard event.type == .leftMouseDown, event.window === panel, state.expanded, !state.isTransitioning else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        if !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
         guard !state.focusContext.hasPresentedPicker else { return }
         if state.focusContext.contains(.text, point: event.locationInWindow, in: panel) { return }
         state.focusContext.dismissTextEntry()
-        panel.makeFirstResponder(nil)
+        if panel.firstResponder != nil && panel.firstResponder !== panel { panel.makeFirstResponder(nil) }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
         panel?.refreshTextInsertionPoint()
@@ -371,49 +402,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem.button?.font = .systemFont(ofSize: 12, weight: .semibold)
         statusItem.button?.target = self; statusItem.button?.action = #selector(togglePanel)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            guard let self else { return event }
-            self.focusForPointer(event)
-            if self.handleCompactPointer(event) {
-                self.state.focusPolicy.pointerDown()
-                return nil
-            }
-            if event.type != .keyDown {
-                if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown { self.state.focusPolicy.pointerDown() }
-                return event
-            }
-            // Keep hidden/partly revealed fields from receiving typed input or
-            // Tab. Command navigation and Escape still settle immediately.
-            if self.state.isTransitioning && !event.modifierFlags.contains(.command) && event.keyCode != 53 { return nil }
-            self.state.focusPolicy.keyDown(code: event.keyCode)
-            guard self.panel.isKeyWindow else { return event }
-            if event.keyCode == 53 {
-                // Let a child picker consume Escape before the panel navigation does.
-                if self.state.focusContext.hasPresentedPicker { return event }
-                if !self.preview.handleEscape() { self.state.dismiss(animated: false) }
-                return nil
-            }
-            if event.modifierFlags.contains(.command) {
-                switch event.charactersIgnoringModifiers {
-                case ",": self.state.openSettings(animated: false); return nil
-                case "n": self.state.selectedTab = 0; self.state.setExpanded(true, animated: false); self.state.focusAddToken += 1; return nil
-                case "a": if let editor = self.panel.firstResponder as? NSText { editor.selectAll(nil); return nil }
-                case "1": self.state.selectTab(0); self.state.setExpanded(true, animated: false); return nil
-                case "2": self.state.selectTab(1); self.state.setExpanded(true, animated: false); return nil
-                case "3": self.state.selectTab(2); self.state.setExpanded(true, animated: false); return nil
-                case "z":
-                    if !(self.panel.firstResponder is NSTextView) { _ = self.store.undo(); return nil }
-                case "q": NSApp.terminate(nil); return nil
-                default: break
-                }
-            }
-            return event
-        }
+        installEventMonitor()
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }; self.position(self.state.expanded)
             }
         }
+    }
+
+    func installEventMonitor() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self else { return event }
+            return self.handleEvent(event)
+        }
+    }
+
+    func removeEventMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    func handleEvent(_ event: NSEvent) -> NSEvent? {
+        focusForPointer(event)
+        if handleCompactPointer(event) {
+            state.pointerDown()
+            return nil
+        }
+        if event.type != .keyDown {
+            if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
+                state.pointerDown()
+            }
+            return event
+        }
+        // Keep hidden/partly revealed fields from receiving typed input or
+        // Tab. Command navigation and Escape still settle immediately.
+        if state.isTransitioning && !event.modifierFlags.contains(.command) && event.keyCode != 53 { return nil }
+        state.keyDown(code: event.keyCode)
+        guard panel.isKeyWindow else { return event }
+        if event.keyCode == 53 {
+            // Let a child picker consume Escape before the panel navigation does.
+            if state.focusContext.hasPresentedPicker { return event }
+            if !preview.handleEscape() { state.dismiss(animated: false) }
+            return nil
+        }
+        if event.modifierFlags.contains(.command) {
+            switch event.charactersIgnoringModifiers {
+            case ",": state.openSettings(animated: false); return nil
+            case "n": state.selectedTab = 0; state.setExpanded(true, animated: false); state.focusAddToken += 1; return nil
+            case "a": if let editor = panel.firstResponder as? NSText { editor.selectAll(nil); return nil }
+            case "1": state.selectTab(0); state.setExpanded(true, animated: false); return nil
+            case "2": state.selectTab(1); state.setExpanded(true, animated: false); return nil
+            case "3": state.selectTab(2); state.setExpanded(true, animated: false); return nil
+            case "z":
+                if !(panel.firstResponder is NSTextView) { _ = store.undo(); return nil }
+            case "q": NSApp.terminate(nil); return nil
+            default: break
+            }
+        }
+        return event
     }
     func position(_ expanded: Bool, animated: Bool = false) {
         updatingPanelFrame = true
@@ -439,7 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.minSize = .zero
         panel.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         compactOrigin = anchor.origin
-        state.openSize = open.size
+        if state.openSize != open.size { state.openSize = open.size }
         // Suppress hover previews for BOTH directions until the compositor settles.
         preview.setExpanded(true)
         preview.reposition(anchor: anchor, visibleFrame: screen.visibleFrame)
@@ -490,8 +539,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         CATransaction.setDisableActions(true)
         var transaction = Transaction(); transaction.disablesAnimations = true
         withTransaction(transaction) {
-            state.reveal = expanded ? 1 : 0
-            state.isTransitioning = false
+            let targetReveal: Double = expanded ? 1 : 0
+            if state.reveal != targetReveal { state.reveal = targetReveal }
+            if state.isTransitioning { state.isTransitioning = false }
         }
         panel.setFrame(target, display: false)
         surface?.frame = CGRect(origin: .zero, size: target.size)

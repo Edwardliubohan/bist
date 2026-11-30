@@ -43,11 +43,25 @@ private struct BobotLedger: Codable {
     var jobs: [BobotJob] = []
 }
 
+struct AgentMarkState: Equatable {
+    let done: Bool
+    let value: String
+    let hint: String
+}
+
 /// A separate durable queue: only an explicit assignment copies task text here.
 /// The MCP bridge and app share this lock and atomic JSON format. Neither writes state.json.
 @MainActor
 final class BobotStore: ObservableObject {
-    @Published private(set) var jobs: [BobotJob] = []
+    @Published private(set) var jobs: [BobotJob] = [] {
+        didSet {
+            var map: [String: BobotJob] = [:]
+            map.reserveCapacity(jobs.count)
+            for job in jobs { map[job.taskID] = job }
+            latestJobsByTaskID = map
+        }
+    }
+    private var latestJobsByTaskID: [String: BobotJob] = [:]
     @Published private(set) var connected = false
     @Published var error: String?
     @Published var questionDrafts: [String: String] = [:]
@@ -59,7 +73,12 @@ final class BobotStore: ObservableObject {
         refresh()
     }
     var pending: [BobotJob] { jobs.filter { $0.pendingQuestion != nil } }
-    func latest(for id: UUID) -> BobotJob? { jobs.last { $0.taskID == id.uuidString.lowercased() } }
+    func latest(for id: UUID) -> BobotJob? { latestJobsByTaskID[id.uuidString.lowercased()] }
+    func agentMark(for task: TaskItem) -> AgentMarkState? {
+        guard agentAssigned(task) else { return nil }
+        let status = agentCompletionStatus(for: task)
+        return AgentMarkState(done: status.done, value: status.value, hint: status.hint)
+    }
     /// Only tasks sent to an agent get an Agent mark. Personal tasks leave the column empty.
     /// Cancelling the latest assignment clears the mark unless you already reviewed a result.
     func agentAssigned(_ task: TaskItem) -> Bool {
@@ -116,11 +135,17 @@ final class BobotStore: ObservableObject {
         do {
             let value = try read()
             if jobs != value.jobs { jobs = value.jobs }
-            error = nil
+            if error != nil { error = nil }
             struct Connection: Decodable { var heartbeat: Double; var subscribed: Bool }
             let connection = try? JSONDecoder().decode(Connection.self, from: Data(contentsOf: directory.appendingPathComponent("bobot-connection.json")))
-            connected = connection.map { $0.subscribed && Date().timeIntervalSince1970 - $0.heartbeat < 15 && $0.heartbeat <= Date().timeIntervalSince1970 + 5 } ?? false
-        } catch { connected = false; self.error = "Couldn’t read Bobot’s queue. Check bobot-jobs.json; existing data was kept." }
+            let now = Date().timeIntervalSince1970
+            let nextConnected = connection.map { $0.subscribed && now - $0.heartbeat < 15 && $0.heartbeat <= now + 5 } ?? false
+            if connected != nextConnected { connected = nextConnected }
+        } catch {
+            if connected { connected = false }
+            let message = "Couldn’t read Bobot’s queue. Check bobot-jobs.json; existing data was kept."
+            if self.error != message { self.error = message }
+        }
     }
     @discardableResult private func change(_ body: (inout BobotLedger) throws -> Void) -> Bool {
         do {
