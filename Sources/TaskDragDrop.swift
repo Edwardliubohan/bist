@@ -19,16 +19,23 @@ enum TaskListMotion {
 
 struct TaskDragGrip: View {
     var body: some View {
-        HStack(spacing: 2) {
-            dots
-            dots
-        }.accessibilityElement(children: .ignore)
+        TaskDragGripShape()
+            .frame(width: 6, height: 10)
+            .accessibilityElement(children: .ignore)
     }
+}
 
-    private var dots: some View {
-        VStack(spacing: 2) {
-            ForEach(0..<3) { _ in Circle().frame(width: 2, height: 2) }
+private struct TaskDragGripShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for col in 0..<2 {
+            let x = rect.minX + CGFloat(col) * 4
+            for row in 0..<3 {
+                let y = rect.minY + CGFloat(row) * 4
+                path.addEllipse(in: CGRect(x: x, y: y, width: 2, height: 2))
+            }
         }
+        return path
     }
 }
 
@@ -96,13 +103,18 @@ struct TaskRowDropDelegate: DropDelegate {
         update(info)
         return DropProposal(operation: validateDrop(info: info) ? .move : .forbidden)
     }
-    func dropExited(info: DropInfo) { drag.target = nil }
-    private func update(_ info: DropInfo) { drag.target = validateDrop(info: info) ? destination(info) : nil }
+    func dropExited(info: DropInfo) {
+        if drag.target != nil { drag.target = nil }
+    }
+    private func update(_ info: DropInfo) {
+        let next = validateDrop(info: info) ? destination(info) : nil
+        if drag.target != next { drag.target = next }
+    }
     func performDrop(info: DropInfo) -> Bool {
         guard validateDrop(info: info), let id = drag.taskID,
               let provider = info.itemProviders(for: [.text]).first else { return false }
         let placement = destination(info)
-        drag.target = nil
+        if drag.target != nil { drag.target = nil }
         provider.loadObject(ofClass: NSString.self) { object, _ in
             Task { @MainActor in
                 defer {

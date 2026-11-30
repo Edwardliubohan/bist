@@ -252,7 +252,8 @@ struct SessionsPane: View {
                 if hovered && kind != .running { rowActions(session, kind: kind).padding(.top, 6).padding(.trailing, 6) }
             }
             .onHover { inside in
-                hoveredID = inside ? session.id : hoveredID == session.id ? nil : hoveredID
+                let nextHover = inside ? session.id : hoveredID == session.id ? nil : hoveredID
+                if hoveredID != nextHover { hoveredID = nextHover }
                 if inside { select(session.id, in: visibleOrder) }
             }
             .background(SessionHoverPreview(session: session, enabled: active && selected == nil, reduced: reduced || systemReduced))
@@ -298,7 +299,8 @@ struct SessionsPane: View {
                        source: kind == .running ? .bobot : nil)
         }.buttonStyle(.plain).id(id)
             .onHover { inside in
-                hoveredID = inside ? id : hoveredID == id ? nil : hoveredID
+                let nextHover = inside ? id : hoveredID == id ? nil : hoveredID
+                if hoveredID != nextHover { hoveredID = nextHover }
                 if inside { select(id, in: visibleOrder) }
             }
             .accessibilityLabel("\(kind.accessibilityPrefix)\(job.title), Bobot, \(job.status)")

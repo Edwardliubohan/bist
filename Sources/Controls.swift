@@ -3,9 +3,16 @@ import AppKit
 
 /// Shared reference keeps input modality live inside separately hosted popovers.
 final class BistFocusContext: ObservableObject {
+    /// Text-entry dismissal is observed only by text inputs, so pointer clicks
+    /// outside a field never broadcast invalidations across every row button.
+    final class TextDismissal: ObservableObject {
+        @Published private(set) var generation = 0
+        func increment() { generation &+= 1 }
+    }
     @Published var keyboardNavigation = false
-    @Published private(set) var textDismissGeneration = 0
-    func dismissTextEntry() { textDismissGeneration &+= 1 }
+    let textDismissal = TextDismissal()
+    var textDismissGeneration: Int { textDismissal.generation }
+    func dismissTextEntry() { textDismissal.increment() }
     typealias RegionKind = BistInteractionRegion.Kind
     var interactionRegions: [BistInteractionRegion] = []
     func contains(_ kind: RegionKind, point: CGPoint, in window: NSWindow) -> Bool {
@@ -52,33 +59,87 @@ extension View {
     }
 }
 
+#if BIST_TESTING
+@MainActor
+enum BistCursorMetrics {
+    static var exclusionScanCount = 0
+}
+#endif
+
 private struct PointingHandRegion: NSViewRepresentable {
     let enabled: Bool
-    func makeNSView(context: Context) -> CursorView { CursorView() }
-    func updateNSView(_ view: CursorView, context: Context) { view.enabled = enabled; view.refresh() }
+    func makeNSView(context: Context) -> CursorView { CursorView(enabled: enabled) }
+    func updateNSView(_ view: CursorView, context: Context) {
+        guard view.enabled != enabled else { return }
+        view.enabled = enabled
+        view.refresh()
+    }
     static func dismantleNSView(_ view: CursorView, coordinator: ()) { view.discardCursorRects() }
 
+    @MainActor
+    private enum ExclusionCache {
+        struct Entry {
+            weak var view: NSView?
+        }
+        private static var byWindow: [ObjectIdentifier: [Entry]] = [:]
+        private static var scheduledCleanup: Set<ObjectIdentifier> = []
+
+        static func views(in root: NSView, for window: NSWindow) -> [NSView] {
+            let key = ObjectIdentifier(window)
+            if let cached = byWindow[key] { return cached.compactMap(\.view) }
+            #if BIST_TESTING
+            BistCursorMetrics.exclusionScanCount += 1
+            #endif
+            var collected: [Entry] = []
+            func inspect(_ view: NSView) {
+                guard !view.isHidden else { return }
+                if view is CursorView { return }
+                if let field = view as? NSTextField, field.isEditable || field.isSelectable {
+                    collected.append(Entry(view: field))
+                } else if let text = view as? NSTextView, text.isEditable || text.isSelectable {
+                    collected.append(Entry(view: text))
+                } else if let control = view as? NSControl, !control.isEnabled {
+                    collected.append(Entry(view: control))
+                }
+                for subview in view.subviews { inspect(subview) }
+            }
+            inspect(root)
+            byWindow[key] = collected
+            if scheduledCleanup.insert(key).inserted {
+                DispatchQueue.main.async {
+                    byWindow.removeValue(forKey: key)
+                    scheduledCleanup.remove(key)
+                }
+            }
+            return collected.compactMap(\.view)
+        }
+    }
+
     final class CursorView: NSView {
-        var enabled = true
+        var enabled: Bool
+        private var lastLayoutBounds = CGRect.zero
+        init(enabled: Bool = true) { self.enabled = enabled; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refresh() }
-        override func layout() { super.layout(); refresh() }
+        override func layout() {
+            super.layout()
+            if bounds != lastLayoutBounds {
+                lastLayoutBounds = bounds
+                refresh()
+            }
+        }
         func refresh() { window?.invalidateCursorRects(for: self) }
         override func resetCursorRects() {
             super.resetCursorRects()
-            var exclusions = [CGRect]()
-            func inspect(_ view: NSView) {
-                if let field = view as? NSTextField, field.isEditable || field.isSelectable {
-                    exclusions.append(convert(field.bounds, from: field))
-                } else if let text = view as? NSTextView, text.isEditable || text.isSelectable {
-                    exclusions.append(convert(text.bounds, from: text))
-                } else if let control = view as? NSControl, !control.isEnabled {
-                    exclusions.append(convert(control.bounds, from: control))
-                }
-                view.subviews.forEach(inspect)
+            let visible = visibleRect
+            guard enabled, !visible.isEmpty, !bounds.isEmpty, let window, let root = window.contentView else { return }
+            let exclusions = ExclusionCache.views(in: root, for: window).compactMap { view -> CGRect? in
+                guard view !== self, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
+                let rect = convert(view.bounds, from: view)
+                return rect.intersects(visible) ? rect : nil
             }
-            if let root = window?.contentView { inspect(root) }
-            for rectangle in PointingHandGeometry.rectangles(in: visibleRect, excluding: exclusions, enabled: enabled) {
+            for rectangle in PointingHandGeometry.rectangles(in: visible, excluding: exclusions, enabled: true) {
                 addCursorRect(rectangle, cursor: .pointingHand)
             }
         }
@@ -129,7 +190,7 @@ struct BistButton<Label: View>: View {
         Button {
             // Native/AX activation can arrive without a local mouse-down event.
             // Explicit keyboard activation is handled by the modifier below.
-            focusContext.keyboardNavigation = false
+            if focusContext.keyboardNavigation { focusContext.keyboardNavigation = false }
             action()
         } label: { label }
             .modifier(BistButtonFocus(radius: focusRadius, action: action))
@@ -203,13 +264,13 @@ struct CornerButtonStyle: ButtonStyle {
 func styleGlassScrollViews(in view: NSView) {
     if let scroll = view as? NSScrollView {
         if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.contentView.drawsBackground = false
-        scroll.verticalScroller?.controlSize = .mini
-        scroll.horizontalScroller?.controlSize = .mini
+        if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
+        if scroll.drawsBackground { scroll.drawsBackground = false }
+        if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground = false }
+        if let v = scroll.verticalScroller, v.controlSize != .mini { v.controlSize = .mini }
+        if let h = scroll.horizontalScroller, h.controlSize != .mini { h.controlSize = .mini }
     }
-    view.subviews.forEach { styleGlassScrollViews(in: $0) }
+    for subview in view.subviews { styleGlassScrollViews(in: subview) }
 }
 
 final class GlassHostingView<Content: View>: NSHostingView<Content> {
@@ -272,6 +333,6 @@ private struct BistTextEntryFocus: ViewModifier {
             .focused(focus)
             .tint(accent)
             .bistInteractionRegion(.text)
-            .onChange(of: focusContext.textDismissGeneration) { focus.wrappedValue = false }
+            .onReceive(focusContext.textDismissal.$generation.dropFirst()) { _ in focus.wrappedValue = false }
     }
 }

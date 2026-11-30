@@ -30,6 +30,7 @@ final class PreviewPanelController {
     private let reveal = PreviewReveal()
     private var presented = false
     private var revealGeneration: UInt64 = 0
+    private var geometryDirty = false
     var reducedMotion = false { didSet { reveal.reduced = reducedMotion } }
     var isVisible: Bool { interaction.isVisible }
     var isRevealed: Bool { reveal.shown }
@@ -37,6 +38,7 @@ final class PreviewPanelController {
     var testPointer: CGPoint?
     /// Snapshots of preview layout need the settled card without a hover.
     func revealForTesting() {
+        if geometryDirty { updateGeometry() }
         var instant = Transaction(); instant.disablesAnimations = true
         withTransaction(instant) { reveal.shown = true }
     }
@@ -69,7 +71,11 @@ final class PreviewPanelController {
         refreshContent()
         observation = store.objectWillChange.sink { [weak self] in
             // Published values become readable after objectWillChange finishes.
-            DispatchQueue.main.async { self?.updateGeometry() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.interaction.isExpanded { self.geometryDirty = true }
+                else { self.updateGeometry() }
+            }
         }
     }
 
@@ -81,11 +87,17 @@ final class PreviewPanelController {
     func setExpanded(_ expanded: Bool) {
         interaction.setExpanded(expanded)
         reconcile(animated: false)
+        if !expanded && geometryDirty { updateGeometry() }
     }
 
     func reposition(anchor: CGRect, visibleFrame: CGRect? = nil) {
+        guard self.anchor != anchor || self.visibleFrame != visibleFrame else { return }
         self.anchor = anchor
         self.visibleFrame = visibleFrame
+        if interaction.isExpanded {
+            geometryDirty = true
+            return
+        }
         updateGeometry()
     }
 
@@ -113,9 +125,10 @@ final class PreviewPanelController {
     }
 
     private func updateGeometry() {
+        geometryDirty = false
         let screen = visibleFrame ?? NSScreen.screens.first(where: { $0.frame.intersects(anchor) })?.visibleFrame ?? NSScreen.main?.visibleFrame ?? anchor
         let frame = CornerLayout.previewFrame(anchor: anchor, contentHeight: contentHeight, visibleFrame: screen)
-        panel.setFrame(frame, display: true)
+        if panel.frame != frame { panel.setFrame(frame, display: panel.isVisible) }
         let origin = CornerLayout.previewGrowthOrigin(preview: frame, anchor: anchor)
         if origin != reveal.origin { reveal.origin = origin }
         let above = frame.minY >= anchor.maxY

@@ -24,6 +24,8 @@ compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.s
 build/tests/panel-lifecycle
 compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/PanelResizeTests.swift -o build/tests/panel-resize
 build/tests/panel-resize
+compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/PanelPerformanceTests.swift -o build/tests/panel-perf
+build/tests/panel-perf
 compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/LocalSessionTests.swift -o build/tests/local-sessions
 build/tests/local-sessions
 compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/SessionBrowserTests.swift -o build/tests/session-browser

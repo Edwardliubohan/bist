@@ -27,7 +27,8 @@ final class PanelTransitionSurface: NSView {
         // Content and backdrop use separate, synchronized reveal paths.
         content.wantsLayer = true
         content.layer?.backgroundColor = NSColor.clear.cgColor
-        content.layer?.mask = clip
+        content.layer?.cornerRadius = CornerLayout.cornerRadius
+        content.layer?.masksToBounds = true
         content.autoresizingMask = [.width, .height]
         border.fillColor = NSColor.clear.cgColor
         border.lineWidth = 1
@@ -120,9 +121,13 @@ final class PanelTransitionSurface: NSView {
         content.frame = bounds
         material.frame = bounds
         backdropClip.frame = bounds
-        // At rest, use AppKit's native rounded backdrop directly. A custom
-        // backdrop mask is needed only while its visible outline is changing.
-        material.layer?.mask = rect == bounds ? nil : backdropClip
+        // At rest, use AppKit's native rounded clipping directly. Custom
+        // shape masks are needed only while the visible outline is changing.
+        let atRest = rect == bounds
+        content.layer?.cornerRadius = atRest ? CornerLayout.cornerRadius : 0
+        content.layer?.masksToBounds = atRest
+        content.layer?.mask = atRest ? nil : clip
+        material.layer?.mask = atRest ? nil : backdropClip
         tint.frame = bounds
         clip.frame = bounds
         border.frame = bounds
@@ -145,6 +150,9 @@ final class PanelTransitionSurface: NSView {
         CATransaction.setCompletionBlock {
             Task { @MainActor in completion() }
         }
+        content.layer?.cornerRadius = 0
+        content.layer?.masksToBounds = false
+        content.layer?.mask = clip
         material.layer?.mask = backdropClip
         host.frame = contentFrame(for: target)
         clip.path = path(target)
