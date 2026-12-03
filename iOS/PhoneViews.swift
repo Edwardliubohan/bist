@@ -46,6 +46,15 @@ struct PhoneTasksView: View {
                                 ForEach(entries) { entry in
                                     taskRow(entry)
                                         .contextMenu { taskActions(entry.task) }
+                                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                            if entry.task.parentID == nil {
+                                                let destination = entry.task.horizon.other
+                                                Button { _ = store.toggleTaskHorizon(id: entry.id) } label: {
+                                                    Label(destination.title, systemImage: destination.moveSymbol)
+                                                }.tint(.orange)
+                                                    .accessibilityLabel("Move to \(destination.title)")
+                                            }
+                                        }
                                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                             Button("Delete", role: .destructive) { deletion = entry.task }
                                         }

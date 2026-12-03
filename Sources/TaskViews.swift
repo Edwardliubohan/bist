@@ -150,6 +150,7 @@ struct ChecklistPane: View {
                                  if collapsedParents.contains(entry.id) { collapsedParents.remove(entry.id) }
                                  else { collapsedParents.insert(entry.id) }
                              }, addSubtask: { beginInlineSubtask(under: entry.id) },
+                             toggleHorizon: entry.task.parentID == nil ? { toggleHorizon(entry.id) } : nil,
                              delete: entry.task.parentID == nil ? { _ = store.deleteTask(id: entry.id, includingSubtasks: true) } : nil,
                              open: { openTask(entry.id) })
                 .equatable()
@@ -231,6 +232,14 @@ struct ChecklistPane: View {
     private func beginInlineSubtask(under parentID: UUID) {
         collapsedParents.remove(parentID)
         viewState.inlineSubtaskParentID = parentID
+    }
+
+    /// The next row slides under the pointer after a toggle, so the second
+    /// click of a double-click would otherwise move a different task.
+    private func toggleHorizon(_ id: UUID) {
+        if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type),
+           event.clickCount > 1 { return }
+        _ = store.toggleTaskHorizon(id: id)
     }
 
     private func revealMovedParent(_ id: UUID?) {
@@ -576,6 +585,7 @@ private struct ChecklistRow: View, Equatable {
     let toggleUser: () -> Void
     let toggleChildren: () -> Void
     let addSubtask: () -> Void
+    let toggleHorizon: (() -> Void)?
     let delete: (() -> Void)?
     let open: () -> Void
     @State private var hovered = false
@@ -586,6 +596,7 @@ private struct ChecklistRow: View, Equatable {
         lhs.collapsed == rhs.collapsed &&
         lhs.reducedMotion == rhs.reducedMotion &&
         lhs.agentMark == rhs.agentMark &&
+        (lhs.toggleHorizon != nil) == (rhs.toggleHorizon != nil) &&
         (lhs.delete != nil) == (rhs.delete != nil)
     }
 
@@ -653,7 +664,21 @@ private struct ChecklistRow: View, Equatable {
                     .help("Add subtask")
                     .accessibilityLabel("Add subtask to \(entry.task.title)")
             }
-            AgentDoneMarkView(status: agentMark, title: entry.task.title).frame(width: 32, height: 26)
+            if let toggleHorizon {
+                let destination = entry.task.horizon.other
+                BistButton(focusRadius: 4, action: toggleHorizon) {
+                    Image(systemName: destination.moveSymbol).font(.system(size: 9, weight: .medium))
+                        .frame(width: 22, height: 26).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundColor(muted.opacity(hovered ? 1 : 0.55))
+                    .help("Move to \(destination.title)")
+                    .accessibilityLabel("Move \(entry.task.title) to \(destination.title)")
+            } else {
+                Color.clear.frame(width: 22, height: 26)
+            }
+            // The clear base holds the Agent column open when there is no mark,
+            // so trailing buttons stay under their headers.
+            Color.clear.frame(width: 32, height: 26)
+                .overlay(AgentDoneMarkView(status: agentMark, title: entry.task.title))
             if let delete {
                 BistButton(focusRadius: 4, action: delete) {
                     Image(systemName: "trash").font(.system(size: 9))

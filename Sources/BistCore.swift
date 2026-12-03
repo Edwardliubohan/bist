@@ -73,6 +73,10 @@ enum TaskHorizon: String, Codable, CaseIterable, Identifiable {
     case shortTerm, longerTerm
     var id: String { rawValue }
     var title: String { self == .shortTerm ? "Short term" : "Longer term" }
+    /// The list a one-tap horizon toggle sends a task to.
+    var other: TaskHorizon { self == .shortTerm ? .longerTerm : .shortTerm }
+    /// Short term sits above Longer term, so the arrow points at the destination.
+    var moveSymbol: String { self == .shortTerm ? "arrow.up" : "arrow.down" }
 }
 
 /// The whole dragged subtree travels together. A list drop promotes it to a
@@ -688,6 +692,28 @@ final class AppStore: ObservableObject {
         remaining.insert(contentsOf: moved, at: insertion)
         guard remaining != tasks else { storeError = nil; return true }
         return commit(label: "Task moved") { $0.tasks = remaining }
+    }
+
+    /// The one-tap list toggle lands the task at the boundary between the two
+    /// lists (top of Longer term, or bottom of Short term), so it travels the
+    /// shortest visible distance. Going down, it is stored ahead of every
+    /// Longer term task, including completed ones and subtasks shown at the top
+    /// level because their parent was archived; the checklist still sorts
+    /// completed rows last. Only top-level tasks toggle; subtasks follow
+    /// their parent.
+    @discardableResult
+    func toggleTaskHorizon(id: UUID) -> Bool {
+        guard !blockedByUnreadableStore,
+              let task = tasks.first(where: { $0.id == id }), task.parentID == nil else { return false }
+        let destination = task.horizon.other
+        guard destination == .longerTerm else { return moveTask(id: id, to: .list(destination)) }
+        let subtree = subtreeIDs(rootID: id)
+        var moved = tasks.filter { subtree.contains($0.id) }
+        for index in moved.indices { moved[index].horizon = destination }
+        var reordered = tasks.filter { !subtree.contains($0.id) }
+        let insertion = reordered.firstIndex { $0.horizon == destination } ?? reordered.count
+        reordered.insert(contentsOf: moved, at: insertion)
+        return commit(label: "Task moved") { $0.tasks = reordered }
     }
 
     /// Deleting a parent preserves its children at the closest retained parent.

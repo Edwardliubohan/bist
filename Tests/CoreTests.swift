@@ -475,6 +475,23 @@ struct CoreTests {
         expect(moving.tasks.first { $0.id == grandchild }?.horizon == .longerTerm, "descendant follows moved child")
         expect(moving.tasks.first { $0.id == a }?.horizon == .shortTerm, "old parent stays in its own list")
         expect(moving.undo() && moving.tasks == originalTree, "entire subtree move has one exact undo")
+        expect(TaskHorizon.shortTerm.other == .longerTerm && TaskHorizon.longerTerm.other == .shortTerm, "quick horizon toggle targets the other list")
+        expect(!moving.toggleTaskHorizon(id: child), "quick toggle ignores subtasks")
+        expect(moving.toggleTaskHorizon(id: a), "quick toggle sends a root to the other list")
+        expect(moving.tasks.filter { [a, child, grandchild].contains($0.id) }.allSatisfy { $0.horizon == .longerTerm }, "quick toggle carries the whole subtree")
+        let longerRoots = moving.tasks.filter { $0.parentID == nil && $0.horizon == .longerTerm }.map(\.id)
+        expect(longerRoots == [a, c], "quick toggle lands at the top of Longer term")
+        let afterFirstToggle = moving.tasks
+        expect(moving.toggleTaskHorizon(id: a), "quick toggle sends it back")
+        let shorterRoots = moving.tasks.filter { $0.parentID == nil && $0.horizon == .shortTerm }.map(\.id)
+        expect(shorterRoots == [b, a], "quick toggle lands at the bottom of Short term")
+        expect(moving.undo() && moving.tasks == afterFirstToggle, "first undo reverts only the return toggle")
+        expect(moving.undo() && moving.tasks == originalTree, "second undo reverts the first toggle")
+        let boundary = AppStore(directory: root.appendingPathComponent("toggle-boundary"))
+        expect(boundary.addTask(title: "Done later", horizon: .longerTerm) && boundary.addTask(title: "Open later", horizon: .longerTerm) && boundary.addTask(title: "Now"), "boundary fixtures added")
+        let doneLater = boundary.tasks[0].id, nowTask = boundary.tasks[2].id
+        expect(boundary.setUserCompletion(id: doneLater, completed: true), "first Longer term root completed")
+        expect(boundary.toggleTaskHorizon(id: nowTask) && boundary.tasks.firstIndex { $0.id == nowTask }! < boundary.tasks.firstIndex { $0.id == doneLater }!, "quick toggle stores ahead of a completed first root")
         expect(moving.moveTask(id: a, to: .inside(c)), "cross-list nesting succeeds")
         expect(moving.tasks.filter { [a, child, grandchild].contains($0.id) }.allSatisfy { $0.horizon == .longerTerm }, "nested subtree inherits destination list")
         let nestedTree = moving.tasks
