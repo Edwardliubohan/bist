@@ -437,6 +437,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return event
         }
+        if !event.modifierFlags.contains(.command),
+           let editor = (event.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView, editor.hasMarkedText() {
+            return event
+        }
         // Keep hidden/partly revealed fields from receiving typed input or
         // Tab. Command navigation and Escape still settle immediately.
         if state.isTransitioning && !event.modifierFlags.contains(.command) && event.keyCode != 53 { return nil }

@@ -6,20 +6,11 @@ struct NotePane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ZStack(alignment: .topLeading) {
-                if note.text.isEmpty {
-                    Text("Write a note…")
-                        .foregroundColor(muted)
-                        .padding(.horizontal, 5).padding(.top, 1)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-                NoteEditor(text: Binding(get: { note.text }, set: { note.update($0) }))
-                    .foregroundColor(ink)
-                    .bistTextEntry()
-                    .accessibilityLabel("Note")
-                    .accessibilityHint("One plain-text note. Changes save automatically on this Mac.")
-            }
-            .font(.system(size: 13)).lineSpacing(5)
+            NoteEditor(text: Binding(get: { note.text }, set: { note.update($0) }))
+                .foregroundColor(ink)
+                .bistTextEntry()
+                .accessibilityLabel("Note")
+                .accessibilityHint("One plain-text note. Changes save automatically on this Mac.")
             if let error = note.error {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(error).fixedSize(horizontal: false, vertical: true)
@@ -60,6 +51,7 @@ private struct NoteEditor: NSViewRepresentable {
         editor.drawsBackground = false
         editor.delegate = context.coordinator
         editor.setAccessibilityLabel("Note")
+        editor.setAccessibilityPlaceholderValue("Write a note…")
         editor.setAccessibilityHelp("One plain-text note. Changes save automatically on this Mac.")
         let scroll = NoteScrollView()
         scroll.hasVerticalScroller = true
@@ -70,7 +62,8 @@ private struct NoteEditor: NSViewRepresentable {
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
-        guard let editor = scroll.documentView as? NoteTextView else { return }
+        guard let editor = scroll.documentView as? NoteTextView, !editor.hasMarkedText() else { return }
+        context.coordinator.displayedText = text
         let wasSuppressed = editor.suppressesReveal
         editor.suppressesReveal = true
         defer { editor.suppressesReveal = wasSuppressed }
@@ -95,11 +88,42 @@ private struct NoteEditor: NSViewRepresentable {
     }
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NoteEditor
+        var displayedText = ""
         init(parent: NoteEditor) { self.parent = parent }
         func textDidChange(_ notification: Notification) {
-            guard let editor = notification.object as? NoteTextView else { return }
-            parent.text = editor.string
+            guard let editor = notification.object as? NoteTextView, !editor.hasMarkedText() else { return }
+            let current = parent.text
+            if current != displayedText && current != editor.string {
+                let merged = applyingEdit(editor.string, to: current)
+                editor.string = merged.text
+                editor.setSelectedRange(NSRange(location: merged.caret, length: 0))
+            }
+            displayedText = editor.string
+            if displayedText != current { parent.text = displayedText }
             editor.revealSoon()
+        }
+        private func applyingEdit(_ edited: String, to incoming: String) -> (text: String, caret: Int) {
+            let prefixLength = zip(displayedText, edited).prefix { $0 == $1 }.count
+            let oldTail = displayedText.dropFirst(prefixLength)
+            let newTail = edited.dropFirst(prefixLength)
+            let shared = zip(oldTail.reversed(), newTail.reversed()).prefix { $0 == $1 }.count
+            let inserted = newTail.dropLast(shared)
+            var result = incoming
+            let start: String.Index
+            if !displayedText.isEmpty, let retained = incoming.range(of: displayedText),
+               retained == incoming.range(of: displayedText, options: .backwards) {
+                start = result.index(retained.lowerBound, offsetBy: prefixLength)
+            } else if incoming.hasPrefix(displayedText.dropLast(shared)) {
+                start = result.index(result.startIndex, offsetBy: prefixLength)
+            } else if incoming.hasSuffix(oldTail) {
+                start = result.index(result.endIndex, offsetBy: -oldTail.count)
+            } else {
+                return (incoming + inserted, incoming.utf16.count + inserted.utf16.count)
+            }
+            let end = result.index(start, offsetBy: oldTail.count - shared)
+            let caret = result[..<start].utf16.count + inserted.utf16.count
+            result.replaceSubrange(start..<end, with: inserted)
+            return (result, caret)
         }
         func textViewDidChangeSelection(_ notification: Notification) {
             (notification.object as? NoteTextView)?.revealSoon(ensureClearance: false)
@@ -114,6 +138,15 @@ private struct NoteEditor: NSViewRepresentable {
         }
     }
     final class NoteTextView: NSTextView {
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            if string.isEmpty {
+                ("Write a note…" as NSString).draw(at: CGPoint(x: 5, y: 1), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(muted)
+                ])
+            }
+        }
+
         private var revealing = false
         private var fitting = false
         private var revealPending = false

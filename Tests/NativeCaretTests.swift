@@ -73,7 +73,20 @@ private final class CaretProbe: NSTextView {
         editor.refreshes = 0
         panel.refreshTextInsertionPoint()
         expect(editor.refreshes == 0, "IME composition owns its native insertion indicator")
+        func key(_ code: UInt16, _ characters: String, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: panel.windowNumber, context: nil, characters: characters,
+                             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        for event in [key(49, " "), key(125, "\u{f701}"), key(36, "\r"), key(53, "\u{1b}")] {
+            expect(delegate.handleEvent(event) === event, "Candidate keys reach the input method")
+            expect(!delegate.state.keyboardNavigation, "Candidate keys must not change panel focus styling")
+        }
+        expect(delegate.handleEvent(key(19, "2", flags: .command)) == nil && delegate.state.selectedTab == 1,
+               "Explicit tab shortcuts still work during composition")
         editor.composing = false
+        _ = delegate.handleEvent(key(48, "\t"))
+        expect(delegate.state.keyboardNavigation, "Keyboard navigation resumes after composition")
         editor.isEditable = false
         editor.refreshes = 0
         panel.refreshTextInsertionPoint()
