@@ -199,6 +199,17 @@ import SwiftUI
         editor.insertText("吗", replacementRange: editor.markedRange())
         await pump()
         precondition(note.text == "同步的内容吗" && editor.string == note.text, "Identical incoming text must not duplicate the candidate")
+        note.update("one two three")
+        await pump()
+        editor.setMarkedText("si", selectedRange: caret, replacementRange: NSRange(location: 4, length: 3))
+        _ = try note.applyReplicaText("zero one two three four")
+        await pump()
+        editor.insertText("四", replacementRange: editor.markedRange())
+        await pump()
+        let synced = try String(contentsOf: note.fileURL, encoding: .utf8)
+        precondition(synced == "zero one 四 three four" && note.text == synced && editor.string == synced,
+                     "Sync additions on both sides preserve the selected replacement")
+        precondition(editor.selectedRange() == NSRange(location: 10, length: 0), "Caret follows the rebased candidate")
         print("PASS \(checks) final note line visibility checks, minimum clearance \(minimumClearance), binding, undo, persistence, external updates and Chinese input")
     }
 }

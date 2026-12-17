@@ -110,7 +110,10 @@ private struct NoteEditor: NSViewRepresentable {
             let inserted = newTail.dropLast(shared)
             var result = incoming
             let start: String.Index
-            if incoming.hasPrefix(displayedText.dropLast(shared)) {
+            if !displayedText.isEmpty, let retained = incoming.range(of: displayedText),
+               retained == incoming.range(of: displayedText, options: .backwards) {
+                start = result.index(retained.lowerBound, offsetBy: prefixLength)
+            } else if incoming.hasPrefix(displayedText.dropLast(shared)) {
                 start = result.index(result.startIndex, offsetBy: prefixLength)
             } else if incoming.hasSuffix(oldTail) {
                 start = result.index(result.endIndex, offsetBy: -oldTail.count)
