@@ -14,6 +14,8 @@ private struct InactiveEntryView: View {
         Group {
             if note {
                 TextEditor(text: $state.text).scrollContentBackground(.hidden).bistTextEntry()
+            } else if CommandLine.arguments.contains("--search") {
+                TextField("Search sessions", text: $state.text).textFieldStyle(.plain).bistTextEntry()
             } else {
                 TextField("Task name", text: $state.text, axis: .vertical).textFieldStyle(.plain).bistTextEntry()
             }
@@ -98,7 +100,7 @@ private struct InactiveEntryView: View {
             }
         }
         precondition(caretPixels >= 10, "The first native caret must actually render, not just report focus")
-        let path = "build/tests/inactive-\(note ? "note" : "task")-caret.png"
+        let path = "build/tests/inactive-\(inputName)-caret.png"
         try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
 
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -112,8 +114,23 @@ private struct InactiveEntryView: View {
         var expected = "cold caret"
         expected.insert("x", at: expected.index(expected.startIndex, offsetBy: insertionLocation))
         precondition(state.text == expected, "Native keyboard input must reach the first-click insertion location")
+        let editor = panel.firstResponder as! NSTextView
+        editor.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0), replacementRange: editor.selectedRange())
+        later {
+            precondition(self.panel.firstResponder === editor && editor.hasMarkedText(), "Composition retains focus across a SwiftUI update")
+            editor.insertText("中", replacementRange: editor.markedRange())
+            self.later { self.verifyCandidate(expected) }
+        }
+    }
+
+    var inputName: String { note ? "note" : CommandLine.arguments.contains("--search") ? "search" : "task" }
+
+    func verifyCandidate(_ draft: String) {
+        var expected = draft
+        expected.insert("中", at: expected.index(expected.startIndex, offsetBy: insertionLocation + 1))
+        precondition(state.text == expected, "The selected candidate replaces Pinyin at the insertion point")
         panel.orderOut(nil)
-        print("PASS: inactive first-click \(note ? "Note" : "task capture") has key focus, visible native caret pixels and working keyboard input")
+        print("PASS inactive first-click \(inputName) has key focus, visible native caret pixels and Chinese input")
         NSApp.stop(nil)
         NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
                                          windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: false)
