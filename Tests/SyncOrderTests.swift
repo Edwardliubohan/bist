@@ -17,6 +17,14 @@ struct SyncOrderTests {
             let a = try left.database.records(), b = try right.database.records()
             try left.receive(b); try right.receive(a)
         }
+        let (stale, staleBridge) = try make("stale-order")
+        precondition(stale.addTask(title: "First"))
+        let secondWriter = try ReplicaDatabase(directory: staleBridge.database.directory)
+        try secondWriter.mutate(recordID: "task." + stale.tasks[0].id.uuidString.lowercased(), kind: "task",
+                                values: ["order": Data("70".utf8)])
+        precondition(stale.addTask(title: "Second"))
+        try staleBridge.reload()
+        expect(stale.tasks.map(\.title) == ["First", "Second"], "append repairs an order gap written through another connection")
         for iteration in 0..<20 {
             let (mac, mb) = try make("append-mac-\(iteration)")
             for title in ["A", "B", "C", "D", "E"] { precondition(mac.addTask(title: title)) }

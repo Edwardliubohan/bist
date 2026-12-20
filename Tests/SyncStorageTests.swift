@@ -31,6 +31,26 @@ struct SyncStorageTests {
         let a = try ReplicaDatabase(directory: aURL)
         let b = try ReplicaDatabase(directory: bURL)
 
+        let orderURL = root.appendingPathComponent("order-index")
+        let writer = try ReplicaDatabase(directory: orderURL)
+        try writer.mutate(recordID: "one", kind: "task", values: ["order": bytes("0")])
+        let reader = try ReplicaDatabase(directory: orderURL)
+        try writer.mutate(recordID: "one", kind: "task", values: ["order": bytes("8")])
+        try check(value(reader, "one", "order") == "8", "opening records must see another writer before first read")
+        try check(reader.orderValues()["one"] == bytes("8"), "order index follows first read")
+        try reader.mutate(recordID: "one", kind: "task", values: ["order": bytes("2")])
+        try check(reader.orderValues()["one"] == bytes("2"), "order index tracks local changes")
+        do {
+            try reader.apply([.set(id: "one", kind: "task", values: ["order": bytes("9")])], metadata: ["__bist_invalid": bytes("0")])
+            throw Failure(message: "invalid order transaction committed")
+        } catch is ReplicaError {}
+        try check(reader.orderValues()["one"] == bytes("2"), "failed transaction cannot leak cached order")
+        try writer.mutate(recordID: "one", kind: "task", values: ["order": bytes("3")])
+        try check(reader.orderValues()["one"] == bytes("3"), "order index sees concurrent changes")
+        let lateReader = try ReplicaDatabase(directory: orderURL)
+        try lateReader.mutate(recordID: "one", kind: "task", values: ["order": bytes("4")])
+        try check(value(lateReader, "one", "order") == "4", "local writes invalidate opening records")
+
         // A write without an atomic outbox entry loses an offline edit after relaunch.
         try a.mutate(recordID: "task-1", kind: "task", values: ["title": bytes("\"First\""), "completed": bytes("false")])
         let initial = try a.records()
@@ -40,8 +60,16 @@ struct SyncStorageTests {
         try check(sameA.deviceID == a.deviceID, "device ID survives relaunch")
         try check(value(sameA, "task-1", "title") == "\"First\"", "offline task survives relaunch")
         try check(sameA.pendingRecords().count == 1, "outbox survives relaunch")
+        try check(sameA.pendingCount() == 1, "summary sees durable pending edit")
+        try check(sameA.pendingRecordIDs() == ["task-1"], "queue reads durable IDs without decoding payloads")
         try b.merge(remote: initial)
+        try check(b.pendingCount() == 0, "incoming records are not pending")
         try a.acknowledge(initial)
+        try check(sameA.pendingCount() == 0, "summary sees acknowledgement from another connection")
+        try check(sameA.pendingRecordIDs().isEmpty, "queue observes another writer's acknowledgement")
+        try reader.mutate(recordID: "aaa", kind: "task", values: ["order": bytes("1")])
+        try reader.delete(recordID: "one")
+        try check(reader.pendingRecordIDs() == reader.pendingRecords().map(\.id), "queue keeps sorted IDs including tombstones")
         try check(a.pendingRecords().isEmpty, "exact revision acknowledgement clears outbox")
 
         // Whole-record replacement would lose one of these independent edits.

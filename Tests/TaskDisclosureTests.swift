@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+private final class DisclosureWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
 /// Collapsing a group near the bottom must release scroll space gradually.
 @main
 struct TaskDisclosureTests {
@@ -69,7 +73,7 @@ struct TaskDisclosureTests {
         // Capture/encoding or machine load can delay a sample beyond one display frame.
         let intervals = zip(sampleTimes, sampleTimes.dropFirst()).map { $1 - $0 }
         let frameSteps = zip(deltas, intervals).map { $0 / max(1, $1 * 60) }
-        precondition((frameSteps.max() ?? 0) < 50, "Collapse must not jump the bottom scroll position in one frame")
+        precondition((frameSteps.max() ?? 0) < 50, "Collapse must not jump the bottom scroll position in one frame. Steps \(frameSteps), intervals \(intervals), offsets \(offsets)")
 
         // Expansion must also grow the real document rather than jump to its end size.
         state.collapsedParents.remove(parent)
@@ -93,6 +97,38 @@ struct TaskDisclosureTests {
         precondition(abs(document.frame.height - end) < 1, "Reduced motion collapses immediately")
         state.collapsedParents.remove(parent); pump(0.05)
         precondition(abs(document.frame.height - start) < 1, "Reduced motion expands immediately")
+        window.orderOut(nil)
+        window.contentView = nil
+        let entryWindow = DisclosureWindow(contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let entryHost = NSHostingView(rootView: root(reduced: true))
+        entryHost.sizingOptions = []
+        entryWindow.contentView = entryHost
+        entryWindow.makeKeyAndOrderFront(nil)
+        defer { entryWindow.orderOut(nil) }
+        pump(0.3)
+        let entryScroll = descendants(entryHost).compactMap { $0 as? NSScrollView }.first!
+        let entryDocument = entryScroll.documentView!
+        let flatHeight = entryDocument.frame.height + 80 * 30
+        for index in 0..<80 { precondition(store.addTask(title: "Later \(index)", horizon: .longerTerm)) }
+        pump(0.3)
+        precondition(abs(entryDocument.frame.height - flatHeight) < 1, "Deferred rows preserve the entire second section")
+        entryScroll.contentView.scroll(to: CGPoint(x: 0, y: flatHeight - entryScroll.contentView.bounds.height))
+        entryScroll.reflectScrolledClipView(entryScroll.contentView)
+        pump(0.3)
+        precondition(abs(entryScroll.contentView.bounds.maxY - flatHeight) < 1, "The last deferred row is reachable")
+        let lastID = store.tasks.last!.id
+        state.inlineSubtaskParentID = lastID
+        let deadline = Date(timeIntervalSinceNow: 3)
+        repeat {
+            pump(0.02)
+            entryHost.layoutSubtreeIfNeeded()
+        } while Date() < deadline && (!(entryWindow.firstResponder is NSTextView) || abs(entryDocument.frame.height - flatHeight - 30) >= 1)
+        precondition(state.inlineSubtaskParentID == lastID && entryWindow.firstResponder is NSTextView,
+                     "Inline entry receives keyboard focus under the last deferred row")
+        precondition(abs(entryDocument.frame.height - flatHeight - 30) < 1, "Inline entry fits under the last deferred row")
+        state.inlineSubtaskParentID = nil
+        pump(0.3)
+        precondition(abs(entryDocument.frame.height - flatHeight) < 1, "Closing inline entry restores deferred layout")
         print("PASS: native disclosure retains scroll space, expands gradually, reverses safely and respects reduced motion")
     }
 }

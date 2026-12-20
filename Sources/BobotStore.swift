@@ -62,6 +62,7 @@ final class BobotStore: ObservableObject {
         }
     }
     private var latestJobsByTaskID: [String: BobotJob] = [:]
+    private var validatedQueue: (bytes: Data, ledger: BobotLedger)?
     @Published private(set) var connected = false
     @Published var error: String?
     @Published var questionDrafts: [String: String] = [:]
@@ -111,15 +112,19 @@ final class BobotStore: ObservableObject {
         let path = directory.appendingPathComponent("bobot-jobs.json").path
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         if fd < 0 {
-            if errno == ENOENT { return BobotLedger() }
+            if errno == ENOENT { validatedQueue = nil; return BobotLedger() }
             throw CocoaError(.fileReadUnknown)
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
               info.st_uid == getuid(), info.st_size <= 4_194_304 else { throw CocoaError(.fileReadCorruptFile) }
-        let value = try JSONDecoder().decode(BobotLedger.self, from: handle.readToEnd() ?? Data())
+        let bytes = try handle.readToEnd() ?? Data()
+        guard bytes.count <= 4_194_304 else { throw CocoaError(.fileReadCorruptFile) }
+        if let validatedQueue, validatedQueue.bytes == bytes { return validatedQueue.ledger }
+        let value = try JSONDecoder().decode(BobotLedger.self, from: bytes)
         try validate(value)
+        validatedQueue = (bytes, value)
         return value
     }
     private func validate(_ value: BobotLedger) throws {
@@ -178,6 +183,7 @@ final class BobotStore: ObservableObject {
             guard fsync(output) == 0, rename(temporary.path, directory.appendingPathComponent("bobot-jobs.json").path) == 0 else { throw CocoaError(.fileWriteUnknown) }
             let folder = open(directory.path, O_RDONLY)
             if folder >= 0 { _ = fsync(folder); close(folder) }
+            validatedQueue = (data, ledger)
             jobs = ledger.jobs; error = nil
             return true
         } catch { self.error = "Couldn’t save Bobot’s queue. Check the data folder, then try again."; return false }

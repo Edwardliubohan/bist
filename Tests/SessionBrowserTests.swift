@@ -21,6 +21,11 @@ struct SessionBrowserTests {
         ]
         var checks = 0
         func expect(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
+        var pending = sessions[0]
+        pending.preview = "Ship it?"
+        let sections = browser.recentSections([pending, sessions[1], sessions[2]], running: [sessions[1].id])
+        expect(sections.questions == [pending] && sections.running == [sessions[1]] && sections.notices == [sessions[2]],
+               "recent sections separate running, pending questions and updates")
         var groups = browser.workspaces(sessions)
         expect(groups.count == 4, "Same basename in different directories remains distinct")
         expect(groups[0].sessions.map(\.sessionID) == [latestID, oldestID], "Workspace mixes providers and keeps newest session first")

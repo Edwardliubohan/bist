@@ -71,6 +71,16 @@ struct LocalSessionTests {
         precondition(parsed.title == "Make the inbox compact" && parsed.preview == "I’m checking the row spacing." && parsed.activity == "Using exec_command", "Name, assistant preview and tool activity extracted from bounded records")
         try Data((String(decoding: previewData, as: UTF8.self) + String(repeating: "x", count: 80_000) + "\n" + "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"Latest reply\"}}\n").utf8).write(to: previewFile)
         precondition(LocalSessionScan.parse(file: previewFile, provider: .codex, modified: Date())?.preview == "Latest reply", "Bounded tail discards a partial first line and reads latest reply")
+        let reply = "  Last   reply\n進度  updated "
+        let final = try JSONSerialization.data(withJSONObject: ["payload": ["type": "agent_message", "message": reply]])
+        try (previewData + Data(repeating: 10, count: 60) + final).write(to: previewFile)
+        let resumed = LocalSessionScan.parse(file: previewFile, provider: .codex, modified: Date())
+        precondition(resumed?.preview == reply && resumed?.activity == "Last reply 進度 updated", "later text supersedes tool activity and preserves preview whitespace")
+        let claudeReply = try JSONSerialization.data(withJSONObject: ["sessionId": id.uuidString, "cwd": "/tmp/project", "type": "assistant",
+            "message": ["role": "assistant", "content": [["type": "text", "text": "Working"], ["type": "tool_use", "name": "Read"]]]])
+        try claudeReply.write(to: previewFile)
+        let tool = LocalSessionScan.parse(file: previewFile, provider: .claudeCode, modified: Date())
+        precondition(tool?.preview == "Working" && tool?.activity == "Using Read", "same-message tool wins over activity text")
         let live = LocalSessionScan.read()
         print("PASS: local session parsing, custom roots, invalid files, shell quoting, resume arguments; live discovery: \(live.sessions.filter { $0.provider == .codex }.count) Codex, \(live.sessions.filter { $0.provider == .claudeCode }.count) Claude")
     }

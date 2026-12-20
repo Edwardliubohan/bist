@@ -109,6 +109,9 @@ public final class ReplicaDatabase: @unchecked Sendable {
     private let writerEpoch = UUID().uuidString.lowercased()
     private var handle: OpaquePointer?
     private let lock = NSRecursiveLock()
+    private var openingRecords: [ReplicaRecord]?
+    private var orderIndex: [String: Data] = [:]
+    private var indexedVersion: Int?
     private static let schemaVersion = 1
     private static let internalPrefix = "__bist_"
 
@@ -144,10 +147,13 @@ public final class ReplicaDatabase: @unchecked Sendable {
                 try? Self.run(opened, sql: "ROLLBACK")
                 throw error
             }
+            let version = try Self.scalarInteger(opened, sql: "PRAGMA data_version")
             let existing = try readRecords(pendingOnly: false)
             guard try currentCounter() >= (existing.map(\.maximumCounter).max() ?? 0) else {
                 throw ReplicaError.invalidRecord("Logical counter is behind saved data")
             }
+            openingRecords = existing
+            indexOrders(existing, version: version)
         } catch {
             sqlite3_close(opened)
             handle = nil
@@ -160,11 +166,55 @@ public final class ReplicaDatabase: @unchecked Sendable {
     deinit { if let handle { sqlite3_close(handle) } }
 
     public func records() throws -> [ReplicaRecord] {
-        try synchronized { try readRecords(pendingOnly: false) }
+        try synchronized {
+            defer { openingRecords = nil }
+            if let openingRecords, try Self.scalarInteger(database(), sql: "PRAGMA data_version") == indexedVersion {
+                return openingRecords
+            }
+            return try readRecords(pendingOnly: false)
+        }
+    }
+
+    private func indexOrders(_ records: [ReplicaRecord], version: Int) {
+        orderIndex.removeAll(keepingCapacity: true)
+        for record in records { orderIndex[record.id] = record.fields["order"]?.value }
+        indexedVersion = version
+    }
+
+    public func orderValues() throws -> [String: Data] {
+        try synchronized {
+            let version = try Self.scalarInteger(database(), sql: "PRAGMA data_version")
+            if indexedVersion != version {
+                openingRecords = nil
+                try indexOrders(readRecords(pendingOnly: false), version: version)
+            }
+            return orderIndex
+        }
     }
 
     public func pendingRecords() throws -> [ReplicaRecord] {
         try synchronized { try readRecords(pendingOnly: true) }
+    }
+
+    public func pendingCount() throws -> Int {
+        try synchronized { try Self.scalarInteger(database(), sql: "SELECT count(*) FROM records WHERE pending=1") }
+    }
+
+    public func pendingRecordIDs() throws -> [String] {
+        try synchronized {
+            let statement = try Self.prepare(database(), sql: "SELECT id FROM records WHERE pending=1 ORDER BY id")
+            defer { sqlite3_finalize(statement) }
+            var ids = [String]()
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { return ids }
+                guard status == SQLITE_ROW else { throw storageError() }
+                guard let id = String(data: Self.blob(statement, column: 0), encoding: .utf8), Self.validIdentifier(id) else {
+                    throw ReplicaError.invalidRecord("Invalid pending identity")
+                }
+                ids.append(id)
+            }
+        }
     }
 
     public func mutate(recordID: String, kind: String, values: [String: Data]) throws {
@@ -412,6 +462,7 @@ public final class ReplicaDatabase: @unchecked Sendable {
             try execute("COMMIT")
         } catch {
             try? execute("ROLLBACK")
+            indexedVersion = nil
             throw error
         }
     }
@@ -515,6 +566,8 @@ public final class ReplicaDatabase: @unchecked Sendable {
         try retainHistory(record)
         try execute("INSERT INTO records(id,body,pending) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,pending=excluded.pending",
                     values: [.text(record.id), .blob(bytes), .integer(pending ? 1 : 0)])
+        openingRecords = nil
+        orderIndex[record.id] = record.fields["order"]?.value
     }
 
     private func retainHistory(_ record: ReplicaRecord) throws {

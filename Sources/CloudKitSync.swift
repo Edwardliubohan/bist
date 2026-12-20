@@ -93,7 +93,7 @@ final class CloudKitReplicaTransport: CKSyncEngineDelegate {
             if active {
                 if let cloud = error as? CKError, CloudKitFailurePolicy.isRetryable(cloud.code) {
                     emit(progress.failed(currentFlow, message: cloud.localizedDescription))
-                    emit(progress.finished(currentFlow, pending: (try? bridge.database.pendingRecords().count) ?? 1))
+                    emit(progress.finished(currentFlow, pending: (try? bridge.database.pendingCount()) ?? 1))
                 } else if case CloudSyncError.noAccount = error {
                     emit(CloudKitSyncStatus(message: "Sync needs attention", error: error.localizedDescription))
                 } else if !(error is CancellationError) {
@@ -159,11 +159,11 @@ final class CloudKitReplicaTransport: CKSyncEngineDelegate {
     func queuePendingChanges() throws {
         guard active, failure == nil, let engine else { return }
         guard try !CloudKitReplicaState.isPaused(database: bridge.database, environment: environment) else { throw CloudSyncError.paused }
-        let records = try bridge.database.pendingRecords()
+        let ids = try bridge.database.pendingRecordIDs()
         let needsZone = try bridge.database.metadata(forKey: environmentKey("zoneNeedsCreation")) != nil
-        guard !records.isEmpty || needsZone else { return }
+        guard !ids.isEmpty || needsZone else { return }
         engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
-        engine.state.add(pendingRecordZoneChanges: records.map { .saveRecord(CKRecord.ID(recordName: $0.id, zoneID: zoneID)) })
+        engine.state.add(pendingRecordZoneChanges: ids.map { .saveRecord(CKRecord.ID(recordName: $0, zoneID: zoneID)) })
     }
 
     func stop() {
@@ -246,7 +246,7 @@ final class CloudKitReplicaTransport: CKSyncEngineDelegate {
                     }
                 }
                 try queuePendingChanges()
-                emit(progress.pendingStatus(pending: try bridge.database.pendingRecords().count))
+                emit(progress.pendingStatus(pending: try bridge.database.pendingCount()))
             case .sentDatabaseChanges(let changes):
                 if changes.savedZones.contains(where: { $0.zoneID == zoneID }) {
                     try CloudKitReplicaState.recordZoneEstablished(database: bridge.database, environment: environment)
@@ -262,9 +262,9 @@ final class CloudKitReplicaTransport: CKSyncEngineDelegate {
             case .willSendChanges:
                 emit(progress.begin(.send))
             case .didFetchChanges:
-                emit(progress.finished(.fetch, pending: try bridge.database.pendingRecords().count))
+                emit(progress.finished(.fetch, pending: try bridge.database.pendingCount()))
             case .didSendChanges:
-                emit(progress.finished(.send, pending: try bridge.database.pendingRecords().count))
+                emit(progress.finished(.send, pending: try bridge.database.pendingCount()))
             case .didFetchRecordZoneChanges(let changes):
                 if let error = changes.error {
                     if error.code == .zoneNotFound {
@@ -297,7 +297,7 @@ final class CloudKitReplicaTransport: CKSyncEngineDelegate {
         let files = Array(assets.values)
         assets.removeAll()
         progress.abandonActiveFlows()
-        emit(progress.pendingStatus(pending: try bridge.database.pendingRecords().count))
+        emit(progress.pendingStatus(pending: try bridge.database.pendingCount()))
         zoneRecovery = Task { @MainActor [weak self] in
             // Never await cancelOperations inside its own delegate callback.
             await previous.cancelOperations()

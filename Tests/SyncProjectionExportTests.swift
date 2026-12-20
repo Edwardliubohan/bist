@@ -29,6 +29,8 @@ struct SyncProjectionExportTests {
         let remoteBridge = try BistReplicaBridge(store: remote, note: remoteNote)
         try remoteBridge.receive(localBridge.database.records())
         expect(remote.addTask(title: "Accepted remote task"), "seed remote change")
+        expect(try remoteBridge.database.metadata(forKey: "localSnapshot") == Data(contentsOf: remote.stateURL),
+               "one encoded snapshot backs the transaction and export")
         let remoteRecords = try remoteBridge.database.records()
         guard chmod(localDirectory.path, 0o500) == 0 else { fatalError("Could not make export fixture read-only") }
         var projectionError: Error?

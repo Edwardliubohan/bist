@@ -75,9 +75,12 @@ struct LocalSessionScan {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         // Bounded prefix; ignore a partial final record and unknown formats.
-        guard let data = try? handle.read(upToCount: 262_144), case let text = String(decoding: data, as: UTF8.self) else { return nil }
-        for line in text.split(separator: "\n").prefix(40) {
-            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+        guard let data = try? handle.read(upToCount: 262_144) else { return nil }
+        let header = data.withUnsafeBytes { buffer in
+            buffer.split(separator: 10, maxSplits: 40).prefix(40).map { Data($0) }
+        }
+        for line in header {
+            guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             let metadata: [String: Any]
             if provider == .codex {
                 guard object["type"] as? String == "session_meta", let payload = object["payload"] as? [String: Any] else { continue }
@@ -95,13 +98,28 @@ struct LocalSessionScan {
             // Read only a bounded tail; discard an incomplete leading record.
             let size = (try? handle.seekToEnd()) ?? 0
             let start = size > 65_536 ? size - 65_536 : 0
-            try? handle.seek(toOffset: start)
-            let tail = (try? handle.read(upToCount: 65_536)) ?? Data()
-            var lines = String(decoding: tail, as: UTF8.self).components(separatedBy: "\n")
-            if start > 0 && !lines.isEmpty { lines.removeFirst() }
-            let prefixLines = text.components(separatedBy: "\n").prefix(40)
-            for record in Array(prefixLines) + lines {
-                guard let entry = try? JSONSerialization.jsonObject(with: Data(record.utf8)) as? [String: Any] else { continue }
+            let tail: Data
+            if size == data.count {
+                tail = data.suffix(65_536)
+            } else {
+                try? handle.seek(toOffset: start)
+                tail = (try? handle.read(upToCount: 65_536)) ?? Data()
+            }
+            var lines: [Data] = []
+            if start > 0 {
+                lines = data.withUnsafeBytes { buffer in
+                    buffer.split(separator: 10, maxSplits: 40, omittingEmptySubsequences: false).prefix(40).map { Data($0) }
+                }
+            }
+            tail.withUnsafeBytes { buffer in
+                for line in buffer.split(separator: 10, omittingEmptySubsequences: false).dropFirst(start > 0 ? 1 : 0) where !line.isEmpty {
+                    lines.append(Data(line))
+                }
+            }
+            var latestMessage: String?
+            var latestTool: String?
+            for record in lines {
+                guard let entry = try? JSONSerialization.jsonObject(with: record) as? [String: Any] else { continue }
                 if let title = entry["customTitle"] as? String { session.name = String(title.prefix(100)) }
                 let payload = entry["payload"] as? [String: Any] ?? entry
                 let type = payload["type"] as? String ?? ""
@@ -118,13 +136,18 @@ struct LocalSessionScan {
                 if role == "assistant" || type == "agent_message" {
                     let value = payload["message"] as? String ?? body
                     if !value.isEmpty {
-                        session.preview = String(value.prefix(4000))
-                        session.activity = String(value.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160))
+                        latestMessage = value
+                        latestTool = nil
                     }
                 }
-                if type == "function_call", let tool = payload["name"] as? String { session.activity = "Using \(tool)" }
-                if let tool = blocks.last(where: { $0["type"] as? String == "tool_use" })?["name"] as? String { session.activity = "Using \(tool)" }
+                if type == "function_call", let tool = payload["name"] as? String { latestTool = tool }
+                if let tool = blocks.last(where: { $0["type"] as? String == "tool_use" })?["name"] as? String { latestTool = tool }
             }
+            if let latestMessage {
+                session.preview = String(latestMessage.prefix(4000))
+                session.activity = String(latestMessage.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160))
+            }
+            if let latestTool { session.activity = "Using \(latestTool)" }
             return session
         }
         return nil

@@ -74,17 +74,17 @@ final class BistReplicaBridge {
             // Notes import separately so a rejected note cannot block task
             // migration or advance the note's physical-export baseline.
             try database.apply(mutations, metadata: ["migration": Data("1".utf8),
-                                                     "localSnapshot": try Self.encodeSnapshot(store.currentSnapshot)])
+                                                     "localSnapshot": try AppStore.encodeSnapshot(store.currentSnapshot)])
         }
         note.didExportText = { [weak self] bytes in
             try? self?.database.setMetadata(bytes, forKey: "noteExport")
         }
         try importDiskNote()
         try project()
-        store.persistSnapshot = { [weak self] value, restoring in
+        store.persistSnapshot = { [weak self] value, restoring, bytes in
             guard let self else { throw ReplicaError.storage("Replica unavailable") }
             let mutations = try self.snapshotMutations(value, restoring: restoring)
-            try self.database.apply(mutations, metadata: ["localSnapshot": try Self.encodeSnapshot(value)])
+            try self.database.apply(mutations, metadata: ["localSnapshot": bytes])
             self.projectedTaskIDs = Set(value.tasks.filter { !$0.isSample }.map(\.id))
             self.projectedLabelIDs = Set(value.labels.map(\.id))
             self.projectedSnapshot = value
@@ -166,15 +166,18 @@ final class BistReplicaBridge {
     }
 
     private func snapshotMutations(_ value: BistSnapshot, restoring: Bool) throws -> [ReplicaMutation] {
-        let records = try database.records()
-        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
         var result: [ReplicaMutation] = []
-        let taskIDs = Set(value.tasks.filter { !$0.isSample }.map(\.id))
         let labelIDs = Set(value.labels.map(\.id))
         let previousPortable = projectedSnapshot?.tasks.filter { !$0.isSample } ?? []
         let portable = value.tasks.filter { !$0.isSample }
+        let taskIDs = Set(portable.map(\.id))
         let taskOrderChanged = previousPortable.map(\.id) != portable.map(\.id)
         let labelOrderChanged = projectedSnapshot?.labels.map(\.id) != value.labels.map(\.id)
+        let labelsChanged = projectedSnapshot?.labels != value.labels
+        let records = restoring || labelsChanged ? try database.records() : []
+        let orders = taskOrderChanged ? try database.orderValues() : [:]
+        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        let previousIndices = taskOrderChanged ? Dictionary(uniqueKeysWithValues: previousPortable.enumerated().map { ($0.element.id, $0.offset) }) : [:]
         for id in projectedTaskIDs.subtracting(taskIDs) { result.append(.delete(id: Self.taskID(id))) }
         for id in projectedLabelIDs.subtracting(labelIDs) {
             result.append(.delete(id: Self.labelID(id)))
@@ -182,7 +185,7 @@ final class BistReplicaBridge {
                 result.append(.delete(id: Self.labelID(alias)))
             }
         }
-        for (index, label) in value.labels.enumerated() {
+        for (index, label) in value.labels.enumerated() where labelsChanged || restoring {
             let id = Self.labelID(label.id)
             if byID[id]?.isDeleted == true, restoring { result.append(.restore(id: id)) }
             let prior = projectedSnapshot?.labels.first { $0.id == label.id }
@@ -209,18 +212,30 @@ final class BistReplicaBridge {
             }
         }
         for (index, task) in portable.enumerated() {
+            let previous = taskOrderChanged ? previousIndices[task.id] : index
+            let unchanged = previous.map { previousPortable[$0] == task } ?? false
+            if unchanged && !taskOrderChanged && !restoring { continue }
             let id = Self.taskID(task.id)
             if byID[id]?.isDeleted == true, restoring { result.append(.restore(id: id)) }
+            if unchanged {
+                if taskOrderChanged {
+                    let order = try Self.encode(index)
+                    if orders[id] != order {
+                        result.append(.set(id: id, kind: "task", values: ["order": order]))
+                    }
+                }
+                continue
+            }
             let values = try Self.taskFields(task, index: index)
             let priorFields: [String: Data]
-            if let previous = previousPortable.firstIndex(where: { $0.id == task.id }) {
+            if let previous {
                 priorFields = try Self.taskFields(previousPortable[previous], index: previous)
             } else { priorFields = [:] }
             var changed = values.filter { priorFields[$0.key] != $0.value }
             // A projection can contain gaps from concurrent edits. When the
             // person changes this list, compact every stored order to match
             // the order they see, including rows whose local index stayed put.
-            if taskOrderChanged && byID[id]?.fields["order"]?.value != values["order"] {
+            if taskOrderChanged && orders[id] != values["order"] {
                 changed["order"] = values["order"]
             }
             if !changed.isEmpty { result.append(.set(id: id, kind: "task", values: changed)) }
@@ -239,11 +254,21 @@ final class BistReplicaBridge {
 
     private func project() throws {
         let records = try database.records()
-        for record in records { try validate(record) }
         let local: BistSnapshot
         if let data = try database.metadata(forKey: "localSnapshot") { local = try Self.decodeSnapshot(data) }
         else { local = store.currentSnapshot }
-        let localTasks = Dictionary(uniqueKeysWithValues: local.tasks.map { ($0.id, $0) })
+        var localTasks: [UUID: TaskItem] = [:]
+        for task in local.tasks {
+            guard localTasks.updateValue(task, forKey: task.id) == nil else { throw ReplicaError.invalidRecord("localSnapshot") }
+        }
+        var tasks: [TaskItem] = []
+        var orders: [UUID: Int] = [:]
+        for record in records {
+            if let (task, order) = try validate(record, projecting: localTasks) {
+                tasks.append(task)
+                orders[task.id] = order
+            }
+        }
         let live = records.filter { !$0.isDeleted }
         // Concurrently created labels with the same name share one displayed ID.
         // The underlying records remain intact, allowing either delivery order.
@@ -265,26 +290,14 @@ final class BistReplicaBridge {
         }
         knownLabelAliases.merge(labelAliases) { _, current in current }
         labels.sort { (labelOrders[$0.id] ?? 0, $0.id.uuidString) < (labelOrders[$1.id] ?? 0, $1.id.uuidString) }
-        var tasks: [TaskItem] = []
-        var orders: [UUID: Int] = [:]
-        for record in live where record.kind == "task" {
-            let id = try Self.uuid(record, prefix: "task.")
-            var task = localTasks[id] ?? TaskItem(id: id, title: "")
-            task.title = try Self.field(record, "title")
-            task.notes = try Self.field(record, "notes")
-            task.nextAction = try Self.field(record, "nextAction")
-            task.createdAt = try Self.field(record, "createdAt")
-            task.lane = try Self.field(record, "lane")
-            let tags: [UUID] = try Self.field(record, "labelIDs")
-            task.labelIDs = canonicalLabels(tags)
-            let completion: ReplicaCompletion = try Self.field(record, "completion")
-            task.completed = completion.completed; task.completedAt = completion.completedAt
-            let placement: ReplicaPlacement = try Self.field(record, "placement")
-            task.parentID = placement.parentID; task.horizon = placement.horizon
-            orders[id] = try Self.field(record, "order")
-            tasks.append(task)
+        for index in tasks.indices {
+            tasks[index].labelIDs = canonicalLabels(tasks[index].labelIDs)
         }
-        tasks.sort { (orders[$0.id] ?? 0, $0.id.uuidString) < (orders[$1.id] ?? 0, $1.id.uuidString) }
+        tasks.sort { left, right in
+            let leftOrder = orders[left.id] ?? 0
+            let rightOrder = orders[right.id] ?? 0
+            return leftOrder == rightOrder ? left.id.uuidString < right.id.uuidString : leftOrder < rightOrder
+        }
         // Samples occupy local slots without changing the coordinate system
         // used by portable rows on devices that have no samples.
         for (index, sample) in local.tasks.enumerated() where sample.isSample {
@@ -294,30 +307,31 @@ final class BistReplicaBridge {
         }
         // Parent and child records may arrive out of order. Missing parents are
         // displayed at root until they arrive. Break cycles at the largest UUID.
-        let ids = Set(tasks.map(\.id))
-        var parents = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.parentID.flatMap { ids.contains($0) ? $0 : nil }) })
-        for task in tasks {
-            var visited: [UUID] = []
-            var current: UUID? = task.id
-            while let id = current {
-                if let start = visited.firstIndex(of: id) {
-                    let cut = visited[start...].max { $0.uuidString < $1.uuidString }!
-                    parents[cut] = .some(nil)
+        let indices = Dictionary(uniqueKeysWithValues: tasks.enumerated().map { ($0.element.id, $0.offset) })
+        var resolved = Set<Int>()
+        for index in tasks.indices where !resolved.contains(index) {
+            var path: [Int] = []
+            var positions: [Int: Int] = [:]
+            var root = index
+            while !resolved.contains(root) {
+                if let start = positions[root] {
+                    root = path[start...].max { tasks[$0].id.uuidString < tasks[$1].id.uuidString }!
+                    tasks[root].parentID = nil
                     break
                 }
-                visited.append(id)
-                current = parents[id] ?? nil
+                positions[root] = path.count
+                path.append(root)
+                guard let parent = tasks[root].parentID.flatMap({ indices[$0] }) else {
+                    tasks[root].parentID = nil
+                    break
+                }
+                root = parent
             }
-        }
-        let horizons = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.horizon) })
-        for index in tasks.indices {
-            tasks[index].parentID = parents[tasks[index].id] ?? nil
-            var root = tasks[index].id
-            while let parent = parents[root] ?? nil { root = parent }
-            tasks[index].horizon = horizons[root] ?? tasks[index].horizon
+            let horizon = tasks[root].horizon
+            for member in path { tasks[member].horizon = horizon }
+            resolved.formUnion(path)
         }
         let value = BistSnapshot(tasks: tasks, sessions: local.sessions, labels: labels)
-        try store.validateReplicaSnapshot(value)
         try store.applyReplicaSnapshot(value)
         projectedSnapshot = value
         projectedTaskIDs = Set(tasks.filter { !$0.isSample }.map(\.id))
@@ -333,26 +347,34 @@ final class BistReplicaBridge {
         return ids.compactMap { labelAliases[$0] }.filter { seen.insert($0).inserted }
     }
 
-    private func validate(_ record: ReplicaRecord) throws {
+    @discardableResult
+    private func validate(_ record: ReplicaRecord, projecting localTasks: [UUID: TaskItem]? = nil) throws -> (TaskItem, Int)? {
         switch record.kind {
         case "task":
-            _ = try Self.uuid(record, prefix: "task.")
+            let id = try Self.uuid(record, prefix: "task.")
             guard !record.fields.isEmpty || record.isDeleted else { throw ReplicaError.invalidRecord(record.id) }
             if !record.isDeleted {
                 let title: String = try Self.field(record, "title")
                 let notes: String = try Self.field(record, "notes")
                 let next: String = try Self.field(record, "nextAction")
                 let date: Date = try Self.field(record, "createdAt")
-                let _: TaskLane = try Self.field(record, "lane")
+                let lane: TaskLane = try Self.field(record, "lane")
                 let tags: [UUID] = try Self.field(record, "labelIDs")
                 let completion: ReplicaCompletion = try Self.field(record, "completion")
-                let _: ReplicaPlacement = try Self.field(record, "placement")
-                let _: Int = try Self.field(record, "order")
+                let placement: ReplicaPlacement = try Self.field(record, "placement")
+                let order: Int = try Self.field(record, "order")
                 guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 240,
                       notes.count <= 8000, next.count <= 2000, date.timeIntervalSince1970.isFinite,
                       Set(tags).count == tags.count, completion.completed || completion.completedAt == nil,
                       completion.completedAt?.timeIntervalSince1970.isFinite ?? true,
                       Set(record.fields.keys) == Set(["title", "notes", "nextAction", "createdAt", "lane", "labelIDs", "completion", "placement", "order"]) else { throw ReplicaError.invalidRecord(record.id) }
+                guard let localTasks else { return nil }
+                var task = localTasks[id] ?? TaskItem(id: id, title: title)
+                task.title = title; task.notes = notes; task.nextAction = next
+                task.createdAt = date; task.lane = lane; task.labelIDs = tags
+                task.completed = completion.completed; task.completedAt = completion.completedAt
+                task.parentID = placement.parentID; task.horizon = placement.horizon
+                return (task, order)
             }
         case "label":
             _ = try Self.uuid(record, prefix: "label.")
@@ -370,6 +392,7 @@ final class BistReplicaBridge {
             let _: String = try Self.field(record, "text")
         default: throw ReplicaError.invalidRecord(record.id)
         }
+        return nil
     }
 
     private static func taskID(_ id: UUID) -> String { "task." + id.uuidString.lowercased() }
@@ -383,11 +406,6 @@ final class BistReplicaBridge {
     private static func field<T: Decodable>(_ record: ReplicaRecord, _ name: String) throws -> T {
         guard let data = record.fields[name]?.value else { throw ReplicaError.invalidRecord(record.id) }
         return try JSONDecoder().decode(T.self, from: data)
-    }
-    private static func encodeSnapshot(_ value: BistSnapshot) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .custom { try BistDateCoding.encode($0, to: $1) }
-        return try encoder.encode(value)
     }
     private static func decodeSnapshot(_ data: Data) throws -> BistSnapshot {
         let decoder = JSONDecoder()
@@ -448,7 +466,7 @@ final class BistSyncCoordinator: ObservableObject {
         catch {
             self.error = error.localizedDescription; status = "Local data needs attention"
             let failure = error
-            store.persistSnapshot = { _, _ in throw failure }
+            store.persistSnapshot = { _, _, _ in throw failure }
             // An unreadable note is independent of task storage. Keep its own
             // recovery path instead of replacing it with a permanent failure.
             if note.isReadable { note.persistText = { _ in throw failure } }
@@ -730,7 +748,7 @@ final class BistSyncCoordinator: ObservableObject {
     private func updateSummary() {
         guard let bridge else { return }
         do {
-            pendingCount = try bridge.database.pendingRecords().count
+            pendingCount = try bridge.database.pendingCount()
             recoveryRequired = backend == .iCloud
                 ? try CloudKitReplicaTransport.recoveryRequired(in: bridge.database)
                 : supabaseTransport?.recoveryRequired ?? false

@@ -13,6 +13,31 @@ struct CoreTests {
             guard condition() else { fatalError("FAIL: \(message)") }
         }
 
+        let timestampDecoder = JSONDecoder()
+        timestampDecoder.dateDecodingStrategy = .custom { try BistDateCoding.decode($0) }
+        let timestampEncoder = JSONEncoder()
+        timestampEncoder.dateEncodingStrategy = .custom { try BistDateCoding.encode($0, to: $1) }
+        let previousFormatter = ISO8601DateFormatter()
+        previousFormatter.formatOptions = [.withInternetDateTime]
+        for text in ["2024-02-29T23:59:59Z", "2000-01-01T00:00:00Z", "2024-02-30T12:00:00Z", "2024-01-01T00:00:00+02:00", "2024-01-01T24:00:00Z"] {
+            expect(BistDateCoding.wholeSeconds(text) == previousFormatter.date(from: text), "fast timestamp parsing respects legacy calendar and offset rules")
+        }
+        for seconds in [-1.0, 0, 951782400, 1700000000, 2147483648, 4102444800, 253402300799] {
+            let value = Date(timeIntervalSince1970: seconds)
+            let bytes = try timestampEncoder.encode(value)
+            let expected = try JSONEncoder().encode(previousFormatter.string(from: value))
+            let decoded = try timestampDecoder.decode(Date.self, from: bytes)
+            expect(bytes == expected && decoded == value, "UTC timestamp round trips using the original bytes")
+        }
+        for text in ["2024-02-29T12:00:00.125Z", "2024-02-29T07:00:00.125000000-05:00"] {
+            let date = try timestampDecoder.decode(Date.self, from: JSONEncoder().encode(text))
+            expect(date == previousFormatter.date(from: "2024-02-29T12:00:00Z")!.addingTimeInterval(0.125), "leap-day fractions and offsets remain supported")
+        }
+        for text in ["2024-02-29T12:00:00.1234567890Z", "2024-02-29T12:00:00.badZ", "invalid"] {
+            let date = try? timestampDecoder.decode(Date.self, from: JSONEncoder().encode(text))
+            expect(date == nil, "invalid timestamps fail closed")
+        }
+
         let store = AppStore(directory: root.appendingPathComponent("normal"))
         expect(store.tasks.isEmpty && store.sessions.isEmpty, "new store is clean")
         expect(!store.canUndo, "clean store has no undo")
@@ -495,6 +520,13 @@ struct CoreTests {
         expect(moving.moveTask(id: a, to: .inside(c)), "cross-list nesting succeeds")
         expect(moving.tasks.filter { [a, child, grandchild].contains($0.id) }.allSatisfy { $0.horizon == .longerTerm }, "nested subtree inherits destination list")
         let nestedTree = moving.tasks
+        for source in nestedTree {
+            let allowed = nestedTree.filter { moving.canMoveTask(id: source.id, to: .inside($0.id)) }
+            expect(moving.parentChoices(for: source.id, includeCompleted: false) == allowed, "bulk destinations match validated moves in order")
+        }
+        expect(moving.parentChoices(for: UUID(), includeCompleted: true).isEmpty, "deleted source has no destinations")
+        expect(!boundary.parentChoices(for: nowTask, includeCompleted: false).contains { $0.id == doneLater }, "picker excludes completed parents")
+        expect(boundary.parentChoices(for: nowTask, includeCompleted: true).contains { $0.id == doneLater }, "inspector retains completed choices")
         expect(!moving.canMoveTask(id: c, to: .inside(grandchild)), "descendant nesting disabled")
         expect(!moving.moveTask(id: c, to: .before(child)) && moving.tasks == nestedTree, "cycle through sibling destination rejected without mutation")
         expect(!moving.moveTask(id: a, to: .inside(a)), "self drop rejected")
