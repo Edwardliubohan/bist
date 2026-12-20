@@ -13,6 +13,10 @@ struct TaskViewStateTests {
         var task = TaskItem(title: "Original", nextAction: "Read", source: "Sample")
         let cache = TaskInspectorDrafts()
         let draft = cache.draft(for: task)
+        var scannedUndo = false
+        func undoIDs() -> Set<UUID> { scannedUndo = true; return [] }
+        cache.retainTasks(ids: [task.id], undoableIDs: undoIDs())
+        expect(!scannedUndo, "live inspector drafts need no undo history scan")
         expect(!draft.isDirty, "new draft starts clean")
         draft.title = "My draft"
         draft.subtaskTitle = "Unsubmitted child"

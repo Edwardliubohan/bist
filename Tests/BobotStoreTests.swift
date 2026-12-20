@@ -24,6 +24,19 @@ struct BobotStoreTests {
         other.refresh()
         expect(other.jobs[0].title == task.title && other.jobs[0].details == task.notes, "Assignment keeps exact snapshot")
         let file = directory.appendingPathComponent("bobot-jobs.json")
+        let firstBytes = try Data(contentsOf: file)
+        let changedBytes = Data(String(decoding: firstBytes, as: UTF8.self).replacingOccurrences(of: "Snapshot details", with: "Modified details").utf8)
+        expect(firstBytes.count == changedBytes.count && firstBytes != changedBytes, "same-size queue fixture")
+        try changedBytes.write(to: file, options: .atomic)
+        other.refresh()
+        expect(other.jobs[0].details == "Modified details", "same-size replacement refreshes the queue")
+        try FileManager.default.removeItem(at: file)
+        other.refresh()
+        expect(other.jobs.isEmpty, "missing queue clears the display")
+        try changedBytes.write(to: file, options: .atomic)
+        other.refresh()
+        expect(other.jobs.first?.details == "Modified details", "returning identical bytes restore the queue")
+        try firstBytes.write(to: file, options: .atomic)
         var ledger = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
         var jobs = ledger["jobs"] as! [[String: Any]]
         jobs[0]["state"] = "waiting"

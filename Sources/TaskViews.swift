@@ -133,80 +133,94 @@ struct ChecklistPane: View {
                 .background(drag.target == .list(horizon) ? accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .animation(TaskListMotion.feedback(reduced: reducedMotion), value: drag.target == .list(horizon))
                 .onDrop(of: [.text], delegate: TaskRowDropDelegate(rowID: nil, horizon: horizon, store: store, drag: drag, didMove: revealMovedParent))
-            ForEach(rows) { entry in
-                let rowPlacement: TaskPlacement? = {
-                    switch drag.target {
-                    case .before(entry.id), .after(entry.id), .inside(entry.id): return drag.target
-                    default: return nil
-                    }
-                }()
-                let rowLabels = ActiveChecklist.labels(for: entry.task, from: store.labels)
-                ChecklistRow(entry: entry, labels: rowLabels,
-                             collapsed: collapsedParents.contains(entry.id), reducedMotion: reducedMotion,
-                             agentMark: bobot.agentMark(for: entry.task),
-                             dragProvider: { drag.provider(for: entry.id) },
-                             toggleUser: { _ = store.setUserCompletion(id: entry.id, completed: !entry.task.completed) },
-                             toggleChildren: {
-                                 if collapsedParents.contains(entry.id) { collapsedParents.remove(entry.id) }
-                                 else { collapsedParents.insert(entry.id) }
-                             }, addSubtask: { beginInlineSubtask(under: entry.id) },
-                             toggleHorizon: entry.task.parentID == nil ? { toggleHorizon(entry.id) } : nil,
-                             delete: entry.task.parentID == nil ? { _ = store.deleteTask(id: entry.id, includingSubtasks: true) } : nil,
-                             open: { openTask(entry.id) })
-                .equatable()
-                .overlay(TaskDropIndicator(placement: rowPlacement, rowID: entry.id, depth: entry.depth, reducedMotion: reducedMotion))
-                .onDrop(of: [.text], delegate: TaskRowDropDelegate(rowID: entry.id, horizon: horizon, store: store, drag: drag, didMove: revealMovedParent))
-                .id(entry.id)
-                .modifier(TaskRowReveal(progress: visibleIDs.contains(entry.id) ? 1 : 0))
-                .animation(TaskListMotion.disclosure(reduced: reducedMotion), value: visibleIDs.contains(entry.id))
-                .allowsHitTesting(visibleIDs.contains(entry.id))
-                .disabled(!visibleIDs.contains(entry.id))
-                .accessibilityHidden(!visibleIDs.contains(entry.id))
-                .environment(\.bistFocusReveal, { scrollProxy.scrollTo(entry.id, anchor: .center) })
-                .contextMenu {
-                    Button("Open details") { openTask(entry.id) }
-                    Button(entry.task.completed ? "Mark mine unfinished" : "Mark mine done") {
-                        _ = store.setUserCompletion(id: entry.id, completed: !entry.task.completed)
-                    }
-                    Button("Add subtask") { beginInlineSubtask(under: entry.id) }
-                    Button("Move to…") { movingTask = entry.task }
-                    if entry.task.parentID != nil {
-                        Button("Move out one level") {
-                            let parent = store.tasks.first { $0.id == entry.task.parentID }
-                            if let grandparent = parent?.parentID { _ = store.moveTask(id: entry.id, to: .inside(grandparent)) }
-                            else { _ = store.moveTask(id: entry.id, to: .list(entry.task.horizon)) }
-                        }
-                    }
-                    Menu("Move to list") {
-                        ForEach(TaskHorizon.allCases) { destination in
-                            Button(destination.title) { _ = store.moveTask(id: entry.id, to: .list(destination)) }
-                                .disabled(destination == entry.task.horizon && entry.task.parentID == nil)
-                        }
-                    }
-                    Divider()
-                    Button("Delete task", role: .destructive) { _ = store.deleteTask(id: entry.id) }
-                    if entry.hasChildren {
-                        Button("Delete task and subtasks", role: .destructive) { _ = store.deleteTask(id: entry.id, includingSubtasks: true) }
-                    }
-                    Menu("Tags") {
-                        ForEach(store.labels) { label in
-                            Toggle(label.name, isOn: Binding(get: { entry.task.labelIDs.contains(label.id) }, set: { selected in
-                                var ids = entry.task.labelIDs
-                                if selected { ids.append(label.id) } else { ids.removeAll { $0 == label.id } }
-                                _ = store.setTaskLabels(id: entry.id, labelIDs: ids)
-                            }))
-                        }
-                        Divider()
-                        Button("Manage labels…") { showLabels = true }
+            if rows.count > 32 && inlineAnchor == nil && rows.allSatisfy({ $0.depth == 0 }) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows) { entry in
+                        row(entry, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
                     }
                 }
-                if let inline = inlineAnchor, inline.anchorID == entry.id, let parentID = viewState.inlineSubtaskParentID {
-                    InlineSubtaskEntry(store: store, parentID: parentID, depth: inline.depth,
-                                       reveal: { scrollProxy.scrollTo("inline-subtask", anchor: .center) },
-                                       close: { viewState.inlineSubtaskParentID = nil })
-                        .id("inline-subtask")
-                        .transition(.opacity)
+            } else {
+                ForEach(rows) { entry in
+                    row(entry, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
+                    if let inline = inlineAnchor, inline.anchorID == entry.id, let parentID = viewState.inlineSubtaskParentID {
+                        InlineSubtaskEntry(store: store, parentID: parentID, depth: inline.depth,
+                                           reveal: { scrollProxy.scrollTo("inline-subtask", anchor: .center) },
+                                           close: { viewState.inlineSubtaskParentID = nil })
+                            .id("inline-subtask")
+                            .transition(.opacity)
+                    }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ entry: ChecklistEntry, horizon: TaskHorizon, visibleIDs: Set<UUID>,
+                     scrollProxy: ScrollViewProxy) -> some View {
+        let rowPlacement: TaskPlacement? = {
+            switch drag.target {
+            case .before(entry.id), .after(entry.id), .inside(entry.id): return drag.target
+            default: return nil
+            }
+        }()
+        let rowLabels = ActiveChecklist.labels(for: entry.task, from: store.labels)
+        ChecklistRow(entry: entry, labels: rowLabels,
+                     collapsed: collapsedParents.contains(entry.id), reducedMotion: reducedMotion,
+                     agentMark: bobot.agentMark(for: entry.task),
+                     dragProvider: { drag.provider(for: entry.id) },
+                     toggleUser: { _ = store.setUserCompletion(id: entry.id, completed: !entry.task.completed) },
+                     toggleChildren: {
+                         if collapsedParents.contains(entry.id) { collapsedParents.remove(entry.id) }
+                         else { collapsedParents.insert(entry.id) }
+                     }, addSubtask: { beginInlineSubtask(under: entry.id) },
+                     toggleHorizon: entry.task.parentID == nil ? { toggleHorizon(entry.id) } : nil,
+                     delete: entry.task.parentID == nil ? { _ = store.deleteTask(id: entry.id, includingSubtasks: true) } : nil,
+                     open: { openTask(entry.id) })
+        .equatable()
+        .overlay(TaskDropIndicator(placement: rowPlacement, rowID: entry.id, depth: entry.depth, reducedMotion: reducedMotion))
+        .onDrop(of: [.text], delegate: TaskRowDropDelegate(rowID: entry.id, horizon: horizon, store: store, drag: drag, didMove: revealMovedParent))
+        .id(entry.id)
+        .modifier(TaskRowReveal(progress: visibleIDs.contains(entry.id) ? 1 : 0))
+        .animation(TaskListMotion.disclosure(reduced: reducedMotion), value: visibleIDs.contains(entry.id))
+        .allowsHitTesting(visibleIDs.contains(entry.id))
+        .disabled(!visibleIDs.contains(entry.id))
+        .accessibilityHidden(!visibleIDs.contains(entry.id))
+        .environment(\.bistFocusReveal, { scrollProxy.scrollTo(entry.id, anchor: .center) })
+        .contextMenu {
+            Button("Open details") { openTask(entry.id) }
+            Button(entry.task.completed ? "Mark mine unfinished" : "Mark mine done") {
+                _ = store.setUserCompletion(id: entry.id, completed: !entry.task.completed)
+            }
+            Button("Add subtask") { beginInlineSubtask(under: entry.id) }
+            Button("Move to…") { movingTask = entry.task }
+            if entry.task.parentID != nil {
+                Button("Move out one level") {
+                    let parent = store.tasks.first { $0.id == entry.task.parentID }
+                    if let grandparent = parent?.parentID { _ = store.moveTask(id: entry.id, to: .inside(grandparent)) }
+                    else { _ = store.moveTask(id: entry.id, to: .list(entry.task.horizon)) }
+                }
+            }
+            Menu("Move to list") {
+                ForEach(TaskHorizon.allCases) { destination in
+                    Button(destination.title) { _ = store.moveTask(id: entry.id, to: .list(destination)) }
+                        .disabled(destination == entry.task.horizon && entry.task.parentID == nil)
+                }
+            }
+            Divider()
+            Button("Delete task", role: .destructive) { _ = store.deleteTask(id: entry.id) }
+            if entry.hasChildren {
+                Button("Delete task and subtasks", role: .destructive) { _ = store.deleteTask(id: entry.id, includingSubtasks: true) }
+            }
+            Menu("Tags") {
+                ForEach(store.labels) { label in
+                    Toggle(label.name, isOn: Binding(get: { entry.task.labelIDs.contains(label.id) }, set: { selected in
+                        var ids = entry.task.labelIDs
+                        if selected { ids.append(label.id) } else { ids.removeAll { $0 == label.id } }
+                        _ = store.setTaskLabels(id: entry.id, labelIDs: ids)
+                    }))
+                }
+                Divider()
+                Button("Manage labels…") { showLabels = true }
             }
         }
     }
@@ -840,14 +854,7 @@ private struct TaskInspectorContent: View {
     private var task: TaskItem? { store.tasks.first { $0.id == taskID } }
     private var subtasks: [TaskItem] { ActiveChecklist(tasks: store.tasks, collapsedParents: []).children(of: taskID) }
     private var parentChoices: [TaskItem] {
-        var descendants: Set<UUID> = [taskID]
-        var changed = true
-        while changed {
-            let old = descendants.count
-            store.tasks.filter { $0.parentID.map(descendants.contains) ?? false }.forEach { descendants.insert($0.id) }
-            changed = old != descendants.count
-        }
-        return store.tasks.filter { !descendants.contains($0.id) }
+        store.parentChoices(for: taskID, includeCompleted: true)
     }
 
     var body: some View {

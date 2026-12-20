@@ -22,11 +22,8 @@ struct SessionsPane: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduced
 
     private var sessions: [LocalAgentSession] { browser.collection == .history ? connection.scan.sessions : connection.inboxSessions }
-    private var selected: LocalAgentSession? { sessions.first { $0.id == browser.selectedID } }
-    private var running: [LocalAgentSession] { sessions.filter { connection.busyIDs.contains($0.id) } }
+    private var selected: LocalAgentSession? { browser.selectedID.flatMap { id in sessions.first { $0.id == id } } }
     private var updates: [LocalAgentSession] { browser.inbox(sessions, running: connection.busyIDs, archived: browser.collection == .archived) }
-    private var questions: [LocalAgentSession] { updates.filter { $0.awaitingReply } }
-    private var notices: [LocalAgentSession] { updates.filter { !$0.awaitingReply } }
     private var initialLoad: Bool { connection.scan.messages.isEmpty && sessions.isEmpty }
     private var bobotQuestions: [BobotJob] { bobot.jobs.reversed().filter { $0.pendingQuestion != nil } }
     private var bobotActive: [BobotJob] { bobot.jobs.reversed().filter { !$0.terminal && $0.pendingQuestion == nil } }
@@ -114,6 +111,13 @@ struct SessionsPane: View {
     }
 
     @ViewBuilder private var inbox: some View {
+        let sections = browser.recentSections(sessions, running: connection.busyIDs)
+        let questions = sections.questions
+        let running = sections.running
+        let notices = sections.notices
+        let bobotQuestions = self.bobotQuestions
+        let bobotActive = self.bobotActive
+        let bobotDone = self.bobotDone
         let needsCount = questions.count + bobotQuestions.count
         let runningCount = running.count + bobotActive.count
         if needsCount > 0 {
@@ -144,13 +148,14 @@ struct SessionsPane: View {
 
     @ViewBuilder private var archive: some View {
         let values = browser.collection == .history ? historyRows : updates
+        let busy = connection.busyIDs
         if values.isEmpty {
             emptyState(initialLoad ? "Finding sessions…" : browser.isSearching ? "No matches" : browser.collection == .history ? "No local sessions" : "Nothing archived yet",
                        detail: browser.collection == .history ? "Codex and Claude sessions on this Mac appear here." : "Updates you open move here.",
                        symbol: initialLoad ? nil : browser.collection == .history ? "clock" : "archivebox")
         } else {
             Color.clear.frame(height: 4)
-            ForEach(values) { row($0, kind: connection.busyIDs.contains($0.id) ? .running : .read) }
+            ForEach(values) { row($0, kind: busy.contains($0.id) ? .running : .read) }
         }
     }
     private var historyRows: [LocalAgentSession] { SessionTriage.search(sessions, browser: browser).sorted { $0.modifiedAt > $1.modifiedAt } }
@@ -172,12 +177,13 @@ struct SessionsPane: View {
     private var visibleOrder: [String] {
         switch browser.collection {
         case .recent:
+            let sections = browser.recentSections(sessions, running: connection.busyIDs)
             let bobotID: (BobotJob) -> String = { "bobot:\($0.id)" }
             var order: [String] = bobotQuestions.map(bobotID)
-            order += questions.map(\.id)
-            order += running.map(\.id)
+            order += sections.questions.map(\.id)
+            order += sections.running.map(\.id)
             order += bobotActive.map(bobotID)
-            order += notices.map(\.id)
+            order += sections.notices.map(\.id)
             order += bobotDone.map(bobotID)
             return order
         case .archived: return updates.map(\.id)
@@ -189,6 +195,7 @@ struct SessionsPane: View {
     private var keyboardRow: String? { keyboardID.flatMap { visibleOrder.contains($0) ? $0 : nil } }
     private func moveKeyboard(_ step: Int, proxy: ScrollViewProxy) -> KeyPress.Result {
         let order = visibleOrder
+        let keyboardRow = keyboardID.flatMap { order.contains($0) ? $0 : nil }
         var id = SessionTriage.neighbor(of: keyboardRow, in: order, step: step)
         if keyboardRow == nil, let index = keyboardIndex, !order.isEmpty {
             id = order[min(max(step > 0 ? index : index - 1, 0), order.count - 1)]
@@ -242,7 +249,7 @@ struct SessionsPane: View {
     }
 
     private func row(_ session: LocalAgentSession, kind: SessionRowKind) -> some View {
-        let hovered = hoveredID == session.id || (hoveredID == nil && keyboardRow == session.id && listFocused)
+        let hovered = hoveredID == session.id || (hoveredID == nil && keyboardID == session.id && listFocused)
         return BistButton(focusRadius: 7) { openFromList(session.id) } label: {
             SessionRow(kind: kind, title: SessionText.plain(session.title), meta: session.meta(showingProvider: kind != .running),
                        excerpt: excerpt(session, kind: kind), date: session.modifiedAt, hovered: hovered,
@@ -295,7 +302,7 @@ struct SessionsPane: View {
         return BistButton(focusRadius: 7) { openFromList(id) } label: {
             SessionRow(kind: kind, title: job.title, meta: kind == .running ? job.status : "Bobot · \(job.status)", excerpt: SessionText.plain(excerpt),
                        date: Date(timeIntervalSince1970: job.updatedAt),
-                       hovered: hoveredID == id || (hoveredID == nil && keyboardRow == id && listFocused), showsActions: false,
+                       hovered: hoveredID == id || (hoveredID == nil && keyboardID == id && listFocused), showsActions: false,
                        source: kind == .running ? .bobot : nil)
         }.buttonStyle(.plain).id(id)
             .onHover { inside in

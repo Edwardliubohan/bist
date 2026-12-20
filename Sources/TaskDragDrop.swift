@@ -163,11 +163,9 @@ struct TaskMovePicker: View {
     @EnvironmentObject private var focusContext: BistFocusContext
     @State private var presentationID = UUID()
     @State private var mounted = false
-    private var destinations: [TaskItem] {
-        store.tasks.filter { !$0.completed && store.canMoveTask(id: taskID, to: .inside($0.id)) &&
-            (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
-    }
     var body: some View {
+        let choices = store.parentChoices(for: taskID, includeCompleted: false)
+        let destinations = query.isEmpty ? choices : choices.filter { $0.title.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 10) {
             Text("Move task").font(.system(size: 14, weight: .semibold))
             TextField("Find a parent task…", text: $query).textFieldStyle(.roundedBorder)

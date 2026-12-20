@@ -261,6 +261,16 @@ enum BistDateCoding {
         return formatter
     }()
 
+    private static let utc = Date.ISO8601FormatStyle()
+
+    static func wholeSeconds(_ text: String) -> Date? {
+        if text.utf8.count == 20, text.hasSuffix("Z"), text >= "1600-",
+           let date = try? utc.parse(text), utc.format(date) == text {
+            return date
+        }
+        return secondsFormatter.date(from: text)
+    }
+
     static func decode(_ decoder: Decoder) throws -> Date {
         let container = try decoder.singleValueContainer()
         let text = try container.decode(String.self)
@@ -271,11 +281,11 @@ enum BistDateCoding {
                 if !digits.isEmpty, digits.count <= 9,
                    digits.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }),
                    let fraction = Double("0." + digits),
-                   let whole = secondsFormatter.date(from: String(text[..<dot]) + text[zone...]) {
+                   let whole = wholeSeconds(String(text[..<dot]) + text[zone...]) {
                     return whole.addingTimeInterval(fraction)
                 }
             }
-        } else if let whole = secondsFormatter.date(from: text) {
+        } else if let whole = wholeSeconds(text) {
             return whole
         }
         throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO 8601 timestamp")
@@ -289,7 +299,8 @@ enum BistDateCoding {
         var seconds = floor(interval)
         var nanoseconds = Int(((interval - seconds) * 1_000_000_000).rounded())
         if nanoseconds == 1_000_000_000 { seconds += 1; nanoseconds = 0 }
-        let whole = secondsFormatter.string(from: Date(timeIntervalSince1970: seconds))
+        let timestamp = Date(timeIntervalSince1970: seconds)
+        let whole = (0..<253402300800).contains(seconds) ? utc.format(timestamp) : secondsFormatter.string(from: timestamp)
         guard whole.hasSuffix("Z") else {
             throw EncodingError.invalidValue(date, .init(codingPath: encoder.codingPath, debugDescription: "Unrepresentable timestamp"))
         }
@@ -339,7 +350,7 @@ final class AppStore: ObservableObject {
     var currentSnapshot: BistSnapshot { snapshot }
     /// Installed by the shared replica after migration. SQLite becomes the
     /// authority and this file remains a readable local compatibility export.
-    var persistSnapshot: ((BistSnapshot, Bool) throws -> Void)?
+    var persistSnapshot: ((BistSnapshot, Bool, Data) throws -> Void)?
     /// The replica owns reload after migration. Compatibility exports never
     /// replace its canonical data through the ordinary Reload action.
     var reloadPersistedSnapshot: (() throws -> Void)?
@@ -497,7 +508,8 @@ final class AppStore: ObservableObject {
     func setUserCompletion(id: UUID, completed: Bool) -> Bool {
         guard !blockedByUnreadableStore, let index = tasks.firstIndex(where: { $0.id == id }) else { return false }
         guard tasks[index].completed != completed else { storeError = nil; return true }
-        let cascaded = completed ? ancestorsCompletedByChecking(id) : ancestorsReopenedByUnchecking(id)
+        let cascaded: Set<UUID> = tasks[index].parentID == nil ? [] :
+            (completed ? ancestorsCompletedByChecking(id) : ancestorsReopenedByUnchecking(id))
         let label: String
         switch (completed, cascaded.isEmpty) {
         case (true, true): label = "Task completed"
@@ -517,13 +529,14 @@ final class AppStore: ObservableObject {
 
     private func ancestorsCompletedByChecking(_ id: UUID) -> Set<UUID> {
         let byID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
-        var done: Set<UUID> = [id]
+        var openChildren: [UUID: Int] = [:]
+        for task in tasks where !task.completed {
+            if let parent = task.parentID { openChildren[parent, default: 0] += 1 }
+        }
         var result = Set<UUID>()
         var current = byID[id]?.parentID
-        while let parentID = current, let parent = byID[parentID], !parent.completed, !done.contains(parentID) {
-            let children = tasks.filter { $0.parentID == parentID }
-            guard children.allSatisfy({ $0.completed || done.contains($0.id) }) else { break }
-            done.insert(parentID); result.insert(parentID)
+        while let parentID = current, let parent = byID[parentID], !parent.completed,
+              openChildren[parentID] == 1, result.insert(parentID).inserted {
             current = parent.parentID
         }
         return result
@@ -608,6 +621,12 @@ final class AppStore: ObservableObject {
                 value.tasks[descendantIndex].horizon = inheritedHorizon
             }
         }
+    }
+
+    func parentChoices(for id: UUID, includeCompleted: Bool) -> [TaskItem] {
+        guard tasks.contains(where: { $0.id == id }) else { return [] }
+        let excluded = subtreeIDs(rootID: id)
+        return tasks.filter { (includeCompleted || !$0.completed) && !excluded.contains($0.id) }
     }
 
     func canMoveTask(id: UUID, to placement: TaskPlacement) -> Bool {
@@ -976,15 +995,16 @@ final class AppStore: ObservableObject {
     private func write(_ value: BistSnapshot, restoring: Bool = false) -> Bool {
         do {
             try validate(value)
+            let bytes = try Self.encodeSnapshot(value)
             if let persistSnapshot {
-                try persistSnapshot(value, restoring)
+                try persistSnapshot(value, restoring, bytes)
                 // A failed export must not roll back an accepted database edit.
                 // The authoritative replica re-creates the export on launch.
-                try? exportSnapshot(value)
+                try? exportSnapshot(bytes)
                 storeError = nil
                 return true
             }
-            try exportSnapshot(value)
+            try exportSnapshot(bytes)
             storeError = nil
             return true
         } catch {
@@ -993,15 +1013,17 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func exportSnapshot(_ value: BistSnapshot) throws {
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    static func encodeSnapshot(_ value: BistSnapshot) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .custom { try BistDateCoding.encode($0, to: $1) }
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(value).write(to: stateURL, options: .atomic)
+        return try encoder.encode(value)
     }
 
-    func validateReplicaSnapshot(_ value: BistSnapshot) throws { try validate(value) }
+    private func exportSnapshot(_ bytes: Data) throws {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try bytes.write(to: stateURL, options: .atomic)
+    }
 
     /// Remote changes invalidate whole-snapshot Undo so it cannot erase edits
     /// made on another device. Inspector drafts remain owned by their editors.
@@ -1009,7 +1031,7 @@ final class AppStore: ObservableObject {
         try validate(value)
         // The replica already accepted this state. Repair its derived export
         // when possible, including no-op reloads, without gating canonical data.
-        try? exportSnapshot(value)
+        try? exportSnapshot(Self.encodeSnapshot(value))
         guard value != snapshot else {
             if blockedByUnreadableStore {
                 blockedByUnreadableStore = false; storeError = nil
@@ -1023,15 +1045,13 @@ final class AppStore: ObservableObject {
 
     private enum ValidationError: Error { case invalidSnapshot }
     private func validate(_ value: BistSnapshot) throws {
-        guard value.schemaVersion == 2,
-              Set(value.tasks.map(\.id)).count == value.tasks.count,
-              Set(value.sessions.map(\.id)).count == value.sessions.count,
-              Set(value.labels.map(\.id)).count == value.labels.count,
-              Set(value.labels.map { $0.name.lowercased() }).count == value.labels.count,
-              value.labels.allSatisfy({ Self.isValidLabelName($0.name) }) else { throw ValidationError.invalidSnapshot }
         let taskIDs = Set(value.tasks.map(\.id))
         let sessionIDs = Set(value.sessions.map(\.id))
         let labelIDs = Set(value.labels.map(\.id))
+        guard value.schemaVersion == 2, taskIDs.count == value.tasks.count,
+              sessionIDs.count == value.sessions.count, labelIDs.count == value.labels.count,
+              Set(value.labels.map { $0.name.lowercased() }).count == value.labels.count,
+              value.labels.allSatisfy({ Self.isValidLabelName($0.name) }) else { throw ValidationError.invalidSnapshot }
         var evidenceIDs = Set<UUID>()
         for task in value.tasks {
             guard !task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -1050,17 +1070,17 @@ final class AppStore: ObservableObject {
         }
         // Iterative traversal keeps deeply nested checklists safe from recursion
         // limits. Already-validated branches make the whole traversal linear.
-        let byID = Dictionary(uniqueKeysWithValues: value.tasks.map { ($0.id, $0) })
+        let byID = Dictionary(uniqueKeysWithValues: value.tasks.enumerated().map { ($0.element.id, $0.offset) })
         var resolved = Set<UUID>()
-        for task in value.tasks {
+        for task in value.tasks where task.parentID != nil {
             if let parentID = task.parentID {
-                guard byID[parentID]?.horizon == task.horizon else { throw ValidationError.invalidSnapshot }
+                guard let index = byID[parentID], value.tasks[index].horizon == task.horizon else { throw ValidationError.invalidSnapshot }
             }
             var chain = Set<UUID>()
             var current: UUID? = task.id
             while let id = current, !resolved.contains(id) {
                 guard chain.insert(id).inserted else { throw ValidationError.invalidSnapshot }
-                current = byID[id]?.parentID
+                current = byID[id].flatMap { value.tasks[$0].parentID }
             }
             resolved.formUnion(chain)
         }

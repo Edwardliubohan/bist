@@ -80,6 +80,17 @@ final class SessionBrowserState: ObservableObject {
         }.sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
+    func recentSections(_ sessions: [LocalAgentSession], running: Set<String>) ->
+        (questions: [LocalAgentSession], running: [LocalAgentSession], notices: [LocalAgentSession]) {
+        var questions: [LocalAgentSession] = []
+        var notices: [LocalAgentSession] = []
+        for session in inbox(sessions, running: running) {
+            if session.awaitingReply { questions.append(session) }
+            else { notices.append(session) }
+        }
+        return (questions, sessions.filter { running.contains($0.id) }, notices)
+    }
+
     @Published var query = ""
     @Published var provider: SessionProvider?
     @Published var expandedWorkspaces = Set<String>()

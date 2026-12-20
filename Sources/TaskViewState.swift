@@ -264,8 +264,12 @@ final class TaskInspectorDrafts: ObservableObject {
         drafts[task.id] = draft
         return draft
     }
-    func retainTasks(ids: Set<UUID>, undoableIDs: Set<UUID>? = nil) {
-        if let undoableIDs {
+    func retainTasks(ids: Set<UUID>, undoableIDs: @autoclosure () -> Set<UUID>? = nil) {
+        if drafts.keys.allSatisfy(ids.contains) {
+            deletedDraftIDs.removeAll()
+            return
+        }
+        if let undoableIDs = undoableIDs() {
             let recoverable = ids.union(undoableIDs)
             drafts = drafts.filter { recoverable.contains($0.key) }
             deletedDraftIDs.removeAll { !recoverable.contains($0) || ids.contains($0) }

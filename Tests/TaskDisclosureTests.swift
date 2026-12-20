@@ -93,6 +93,20 @@ struct TaskDisclosureTests {
         precondition(abs(document.frame.height - end) < 1, "Reduced motion collapses immediately")
         state.collapsedParents.remove(parent); pump(0.05)
         precondition(abs(document.frame.height - start) < 1, "Reduced motion expands immediately")
+        for index in 0..<80 { precondition(store.addTask(title: "Later \(index)", horizon: .longerTerm)) }
+        pump(0.3)
+        let flatHeight = start + 80 * 30
+        precondition(abs(document.frame.height - flatHeight) < 1, "Deferred rows preserve the entire second section")
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: flatHeight - scroll.contentView.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        pump(0.3)
+        precondition(abs(scroll.contentView.bounds.maxY - flatHeight) < 1, "The last deferred row is reachable")
+        state.inlineSubtaskParentID = store.tasks.last!.id
+        pump(0.3)
+        precondition(document.frame.height > flatHeight, "Inline entry fits under the last deferred row")
+        state.inlineSubtaskParentID = nil
+        pump(0.3)
+        precondition(abs(document.frame.height - flatHeight) < 1, "Closing inline entry restores deferred layout")
         print("PASS: native disclosure retains scroll space, expands gradually, reverses safely and respects reduced motion")
     }
 }
