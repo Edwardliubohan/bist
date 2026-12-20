@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+private final class DisclosureWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
 /// Collapsing a group near the bottom must release scroll space gradually.
 @main
 struct TaskDisclosureTests {
@@ -24,7 +28,7 @@ struct TaskDisclosureTests {
         }
         let host = NSHostingView(rootView: root(reduced: false))
         host.sizingOptions = []
-        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 360, height: 440),
+        let window = DisclosureWindow(contentRect: NSRect(x: 80, y: 80, width: 360, height: 440),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         window.orderFrontRegardless()
@@ -101,9 +105,17 @@ struct TaskDisclosureTests {
         scroll.reflectScrolledClipView(scroll.contentView)
         pump(0.3)
         precondition(abs(scroll.contentView.bounds.maxY - flatHeight) < 1, "The last deferred row is reachable")
-        state.inlineSubtaskParentID = store.tasks.last!.id
-        pump(0.3)
-        precondition(document.frame.height > flatHeight, "Inline entry fits under the last deferred row")
+        window.makeKeyAndOrderFront(nil)
+        let lastID = store.tasks.last!.id
+        state.inlineSubtaskParentID = lastID
+        let deadline = Date(timeIntervalSinceNow: 3)
+        repeat {
+            pump(0.02)
+            host.layoutSubtreeIfNeeded()
+        } while Date() < deadline && (!(window.firstResponder is NSTextView) || abs(document.frame.height - flatHeight - 30) >= 1)
+        precondition(state.inlineSubtaskParentID == lastID && window.firstResponder is NSTextView,
+                     "Inline entry receives keyboard focus under the last deferred row")
+        precondition(abs(document.frame.height - flatHeight - 30) < 1, "Inline entry fits under the last deferred row")
         state.inlineSubtaskParentID = nil
         pump(0.3)
         precondition(abs(document.frame.height - flatHeight) < 1, "Closing inline entry restores deferred layout")
