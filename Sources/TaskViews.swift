@@ -133,23 +133,36 @@ struct ChecklistPane: View {
                 .background(drag.target == .list(horizon) ? accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .animation(TaskListMotion.feedback(reduced: reducedMotion), value: drag.target == .list(horizon))
                 .onDrop(of: [.text], delegate: TaskRowDropDelegate(rowID: nil, horizon: horizon, store: store, drag: drag, didMove: revealMovedParent))
-            if rows.count > 32 && inlineAnchor == nil && rows.allSatisfy({ $0.depth == 0 }) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows) { entry in
-                        row(entry, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
-                    }
-                }
-            } else {
-                ForEach(rows) { entry in
+            let split = inlineAnchor.map { $0.index + 1 } ?? rows.endIndex
+            taskRows(rows[..<split], deferred: rows.count > 32, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
+            if let inline = inlineAnchor, let parentID = viewState.inlineSubtaskParentID {
+                let inlineID = "inline-subtask-\(parentID)"
+                InlineSubtaskEntry(store: store, parentID: parentID, depth: inline.depth,
+                                   reveal: { scrollProxy.scrollTo(inlineID, anchor: .center) },
+                                   close: { viewState.inlineSubtaskParentID = nil })
+                    .id(inlineID)
+                    .transition(.opacity)
+                taskRows(rows[split...], deferred: rows.count > 32, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func taskRows(_ rows: ArraySlice<ChecklistEntry>, deferred: Bool, horizon: TaskHorizon,
+                          visibleIDs: Set<UUID>, scrollProxy: ScrollViewProxy) -> some View {
+        if deferred {
+            let visible = collapsedParents.isEmpty ? rows : rows.filter { visibleIDs.contains($0.id) }[...]
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(visible) { entry in
                     row(entry, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
-                    if let inline = inlineAnchor, inline.anchorID == entry.id, let parentID = viewState.inlineSubtaskParentID {
-                        InlineSubtaskEntry(store: store, parentID: parentID, depth: inline.depth,
-                                           reveal: { scrollProxy.scrollTo("inline-subtask", anchor: .center) },
-                                           close: { viewState.inlineSubtaskParentID = nil })
-                            .id("inline-subtask")
-                            .transition(.opacity)
-                    }
                 }
+            }
+            .frame(height: CGFloat(visible.count) * TaskRowReveal.height, alignment: .top)
+            .clipped()
+            .animation(TaskListMotion.disclosure(reduced: reducedMotion), value: collapsedParents)
+        } else {
+            ForEach(rows) { entry in
+                row(entry, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
             }
         }
     }
@@ -227,7 +240,7 @@ struct ChecklistPane: View {
 
     /// The entry sits after the parent's last open subtask, so a new subtask
     /// lands directly above it and completed subtasks stay beneath.
-    private func inlineSubtaskAnchor(in rows: [ChecklistEntry], visibleIDs: Set<UUID>) -> (anchorID: UUID, depth: Int)? {
+    private func inlineSubtaskAnchor(in rows: [ChecklistEntry], visibleIDs: Set<UUID>) -> (index: Int, depth: Int)? {
         guard let parentID = viewState.inlineSubtaskParentID,
               let parentIndex = rows.firstIndex(where: { $0.id == parentID }),
               visibleIDs.contains(parentID), !rows[parentIndex].task.completed else { return nil }
@@ -240,7 +253,7 @@ struct ChecklistPane: View {
             if blockOpen && visibleIDs.contains(rows[index].id) { anchor = index }
             index += 1
         }
-        return (rows[anchor].id, parentDepth + 1)
+        return (anchor, parentDepth + 1)
     }
 
     private func beginInlineSubtask(under parentID: UUID) {

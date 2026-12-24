@@ -121,6 +121,7 @@ final class PanelState: ObservableObject {
 
 final class FloatingPanel: NSPanel {
     private var synchronizingTextInput = false
+    private var caretRefreshPending = false
     override var contentView: NSView? {
         didSet {
             // AppKit inserts sheet dimming beside the content view. Clip their
@@ -141,13 +142,34 @@ final class FloatingPanel: NSPanel {
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    var ownsKeyboard: Bool { isKeyWindow && NSApp.keyWindow === self }
 
     override func becomeKey() {
         super.becomeKey()
         refreshTextInsertionPoint()
         // Activation can complete after the mouse event has assigned its editor.
         // Re-read the current responder; never restore an earlier field or range.
-        DispatchQueue.main.async { [weak self] in self?.refreshTextInsertionPoint() }
+        scheduleCaretRefresh()
+    }
+
+    @discardableResult
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let previous = firstResponder
+        let accepted = super.makeFirstResponder(responder)
+        if accepted, firstResponder !== previous, firstResponder is NSTextView {
+            scheduleCaretRefresh()
+        }
+        return accepted
+    }
+
+    private func scheduleCaretRefresh() {
+        guard !caretRefreshPending else { return }
+        caretRefreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshTextInsertionPoint()
+            self.caretRefreshPending = false
+        }
     }
 
     #if BIST_TESTING
@@ -163,8 +185,8 @@ final class FloatingPanel: NSPanel {
     }
 
     func refreshTextInsertionPoint() {
-        guard !synchronizingTextInput, isKeyWindow, NSApp.keyWindow === self, let editor = firstResponder as? NSTextView,
-              editor.window === self, editor.isEditable, editor.shouldDrawInsertionPoint,
+        guard !synchronizingTextInput, ownsKeyboard, let editor = firstResponder as? NSTextView,
+              editor.window === self, editor.isEditable,
               editor.selectedRange().length == 0, !editor.hasMarkedText() else { return }
         // The first field editor can create its input context during mouse
         // tracking, before AppKit's next window update registers that context.
@@ -172,9 +194,13 @@ final class FloatingPanel: NSPanel {
         synchronizingTextInput = true
         defer { synchronizingTextInput = false }
         NSApp.updateWindows()
-        guard isKeyWindow, NSApp.keyWindow === self, firstResponder === editor,
-              editor.window === self, editor.isEditable, editor.shouldDrawInsertionPoint,
+        guard ownsKeyboard, firstResponder === editor,
+              editor.window === self, editor.isEditable,
               editor.selectedRange().length == 0, !editor.hasMarkedText() else { return }
+        guard editor.shouldDrawInsertionPoint else {
+            scheduleCaretRefresh()
+            return
+        }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             editor.insertionPointColor = NSColor(accent)
         }
@@ -202,6 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var draggingExpanded = false
     var positionURL: URL!
     private var updatingPanelFrame = false
+    private let noteFocus = NoteFocusHandoff<NoteEditor.NoteTextView>()
 
     private func updateResizeLimits(visibleFrame: CGRect) {
         let available = CornerLayout.frame(expanded: true, visibleFrame: visibleFrame,
@@ -333,16 +360,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
+    private var noteIsInteractive: Bool {
+        state.expanded && !state.isTransitioning && state.selectedTab == 2 && state.detailID == nil &&
+        !state.showSettings && !state.showInbox && !state.showAgentResults && !state.showSessionForm &&
+        !state.focusContext.hasPresentedPicker && panel.isVisible && panel.attachedSheet == nil
+    }
+
+    private func rememberNoteFocus() {
+        guard let editor = panel?.firstResponder as? NoteEditor.NoteTextView, noteIsInteractive,
+              NSApp.keyWindow == nil || NSApp.keyWindow === panel else { return }
+        noteFocus.pending = editor
+    }
+
+    private func resumeNoteFocus(activating: Bool = false) {
+        guard let panel, let editor = noteFocus.resume(isKey: panel.ownsKeyboard, requestKey: {
+            if activating && NSApp.isActive { panel.makeKey() }
+        }, canFocus: { editor in
+            noteIsInteractive && (NSApp.keyWindow == nil || NSApp.keyWindow === panel) &&
+            editor.window === panel && editor.isEditable && !editor.isHiddenOrHasHiddenAncestor && !editor.visibleRect.isEmpty &&
+            (panel.firstResponder === editor || !(panel.firstResponder is NSText || panel.firstResponder is NSControl))
+        }) else { return }
+        if panel.firstResponder !== editor { panel.makeFirstResponder(editor) }
+    }
+
+    func applicationWillResignActive(_ notification: Notification) { rememberNoteFocus() }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if notification.object as? NSWindow === panel { rememberNoteFocus() }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard notification.object as? NSWindow === panel, noteFocus.pending != nil else { return }
+        if panel.ownsKeyboard {
+            resumeNoteFocus()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.resumeNoteFocus() }
+        }
+    }
+
     func focusForPointer(_ event: NSEvent) {
-        guard event.type == .leftMouseDown, event.window === panel, state.expanded, !state.isTransitioning else { return }
+        guard event.type == .leftMouseDown else { return }
+        noteFocus.pending = nil
+        guard event.window === panel, state.expanded, !state.isTransitioning else { return }
         if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-        if !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+        if !panel.ownsKeyboard { panel.makeKeyAndOrderFront(nil) }
         guard !state.focusContext.hasPresentedPicker else { return }
+        if noteIsInteractive, let root = panel.contentView, let container = root.superview,
+           let editor = root.hitTest(container.convert(event.locationInWindow, from: nil)) as? NoteEditor.NoteTextView,
+           editor.isEditable {
+            if panel.firstResponder !== editor { panel.makeFirstResponder(editor) }
+            if !panel.ownsKeyboard || !NSApp.isActive { noteFocus.pending = editor }
+            return
+        }
         if state.focusContext.contains(.text, point: event.locationInWindow, in: panel) { return }
         state.focusContext.dismissTextEntry()
         if panel.firstResponder != nil && panel.firstResponder !== panel { panel.makeFirstResponder(nil) }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
+        resumeNoteFocus(activating: true)
         panel?.refreshTextInsertionPoint()
     }
 
@@ -437,6 +512,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return event
         }
+        if noteFocus.pending != nil, (event.window ?? NSApp.keyWindow) === panel {
+            if event.keyCode == 48 || event.keyCode == 53 { noteFocus.pending = nil }
+            else if panel.ownsKeyboard { resumeNoteFocus() }
+        }
         if !event.modifierFlags.contains(.command),
            let editor = (event.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView, editor.hasMarkedText() {
             return event
@@ -457,6 +536,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case ",": state.openSettings(animated: false); return nil
             case "n": state.selectedTab = 0; state.setExpanded(true, animated: false); state.focusAddToken += 1; return nil
             case "a": if let editor = panel.firstResponder as? NSText { editor.selectAll(nil); return nil }
+            case "v", "V":
+                if event.modifierFlags.intersection([.command, .control, .option, .shift, .function]) == .command,
+                   panel.ownsKeyboard, (event.window ?? NSApp.keyWindow) === panel, noteIsInteractive,
+                   let editor = panel.firstResponder as? NoteEditor.NoteTextView, editor.isEditable, !editor.hasMarkedText() {
+                    editor.paste(nil)
+                    return nil
+                }
             case "1": state.selectTab(0); state.setExpanded(true, animated: false); return nil
             case "2": state.selectTab(1); state.setExpanded(true, animated: false); return nil
             case "3": state.selectTab(2); state.setExpanded(true, animated: false); return nil
@@ -501,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
         } else {
+            noteFocus.pending = nil
             state.focusContext.dismissTextEntry()
             panel.makeFirstResponder(nil)
         }

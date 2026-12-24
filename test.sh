@@ -38,6 +38,10 @@ compile -module-cache-path "$PWD/build/module-cache" Sources/BistCore.swift Sour
 build/tests/note-store
 compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/NoteScrollTests.swift -o build/tests/note-scroll
 build/tests/note-scroll
+compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/NoteInputTests.swift -o build/tests/note-input
+if [[ "${BIST_RUN_NOTE_UI_TESTS:-}" == 1 ]]; then
+    build/tests/note-input
+fi
 
 compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/TextEntryFocusTests.swift -o build/tests/text-entry-focus
 build/tests/text-entry-focus

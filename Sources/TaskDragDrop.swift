@@ -42,6 +42,7 @@ private struct TaskDragGripShape: Shape {
 /// Keep hidden rows in layout so the scroll extent follows every animation frame.
 /// Removal transitions only retain drawing and let AppKit clamp scrolling early.
 struct TaskRowReveal: AnimatableModifier {
+    static let height: CGFloat = 30
     var progress: CGFloat
     var animatableData: CGFloat {
         get { progress }
@@ -49,8 +50,8 @@ struct TaskRowReveal: AnimatableModifier {
     }
 
     func body(content: Content) -> some View {
-        content.frame(height: 30, alignment: .top)
-            .frame(height: 30 * max(0, min(1, progress)), alignment: .top)
+        content.frame(height: Self.height, alignment: .top)
+            .frame(height: Self.height * max(0, min(1, progress)), alignment: .top)
             .clipped().opacity(Double(min(1, max(0, progress) * 2)))
     }
 }

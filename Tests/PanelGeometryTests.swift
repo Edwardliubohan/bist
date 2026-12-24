@@ -117,6 +117,48 @@ struct PanelGeometryTests {
         expect(!BistInteractionRegion.contains(.drag, point: CGPoint(x: 100, y: 536), contentHeight: 560, regions: inputRegions), "header buttons keep their click action")
         expect(!BistInteractionRegion.contains(.text, point: CGPoint(x: 100, y: 55), contentHeight: 560, regions: []), "removed field has no stale clickable region")
 
+        let note = NSObject()
+        let handoff = NoteFocusHandoff<NSObject>()
+        var hasKey = false
+        var requests = 0
+        handoff.pending = note
+        expect(handoff.resume(isKey: hasKey, canFocus: { $0 === note }) == nil,
+               "Leaving for another app does not claim the keyboard")
+        expect(handoff.resume(isKey: hasKey, requestKey: { requests += 1 }, canFocus: { $0 === note }) == nil && requests == 1,
+               "Returning with text selected elsewhere requests the panel, not a premature responder")
+        hasKey = true
+        expect(handoff.resume(isKey: hasKey, canFocus: { $0 === note }) === note,
+               "The delayed key notification restores the original note")
+        expect(handoff.resume(isKey: hasKey, canFocus: { _ in true }) == nil,
+               "A second notification cannot reclaim a dismissed responder")
+        handoff.pending = note
+        hasKey = false
+        expect(handoff.resume(isKey: hasKey, requestKey: { hasKey = true }, canFocus: { _ in true }) === note,
+               "Synchronous key acquisition also completes the handoff")
+        handoff.pending = note
+        expect(handoff.resume(isKey: hasKey, canFocus: { _ in false }) == nil && handoff.pending == nil,
+               "A hidden note or a different editor cancels the handoff")
+        handoff.pending = note
+        hasKey = false
+        expect(handoff.resume(isKey: hasKey, requestKey: { hasKey = true; handoff.pending = nil }, canFocus: { _ in true }) == nil,
+               "A click away during activation wins over the old note")
+        handoff.pending = note
+        hasKey = false
+        var visible = true
+        expect(handoff.resume(isKey: hasKey, requestKey: { visible = false }, canFocus: { _ in visible }) == nil && handoff.pending == nil,
+               "Leaving the Note tab while waiting for the key window cancels restoration")
+        handoff.pending = note
+        var nested: NSObject?
+        let outer = handoff.resume(isKey: hasKey, requestKey: {
+            hasKey = true
+            nested = handoff.resume(isKey: hasKey, canFocus: { _ in true })
+        }, canFocus: { _ in true })
+        expect(nested === note && outer == nil, "A synchronous key notification completes the handoff exactly once")
+        var removed: NSObject? = NSObject()
+        handoff.pending = removed
+        removed = nil
+        expect(handoff.pending == nil, "A pending handoff cannot retain a removed note")
+
         var focus = ButtonFocusPolicy()
         expect(!focus.keyboardNavigation, "focus starts in pointer mode")
         focus.pointerDown()

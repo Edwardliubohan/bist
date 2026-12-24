@@ -129,6 +129,20 @@ struct TaskDisclosureTests {
         state.inlineSubtaskParentID = nil
         pump(0.3)
         precondition(abs(entryDocument.frame.height - flatHeight) < 1, "Closing inline entry restores deferred layout")
+        for index in 0..<4 { precondition(store.addTask(title: "Nested \(index)", parentID: lastID)) }
+        pump(0.4)
+        let nestedHeight = flatHeight + 4 * 30
+        precondition(abs(entryDocument.frame.height - nestedHeight) < 1, "Nested deferred rows reserve full scroll space")
+        entryScroll.contentView.scroll(to: CGPoint(x: 0, y: nestedHeight - entryScroll.contentView.bounds.height))
+        entryScroll.reflectScrolledClipView(entryScroll.contentView)
+        pump(0.3)
+        precondition(abs(entryScroll.contentView.bounds.maxY - nestedHeight) < 1, "The last nested row is reachable")
+        state.collapsedParents.insert(lastID)
+        pump(0.3)
+        precondition(abs(entryDocument.frame.height - flatHeight) < 1, "Collapsed deferred rows leave no blank space")
+        state.collapsedParents.remove(lastID)
+        pump(0.3)
+        precondition(abs(entryDocument.frame.height - nestedHeight) < 1, "Deferred children return when expanded")
         print("PASS: native disclosure retains scroll space, expands gradually, reverses safely and respects reduced motion")
     }
 }

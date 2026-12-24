@@ -287,6 +287,20 @@ struct ButtonFocusPolicy: Equatable {
     }
 }
 
+final class NoteFocusHandoff<Editor: AnyObject> {
+    weak var pending: Editor?
+
+    func resume(isKey: @autoclosure () -> Bool, requestKey: () -> Void = {}, canFocus: (Editor) -> Bool) -> Editor? {
+        guard let editor = pending else { return nil }
+        if !isKey() && canFocus(editor) { requestKey() }
+        guard pending === editor else { return nil }
+        guard canFocus(editor) else { pending = nil; return nil }
+        guard isKey() else { return nil }
+        pending = nil
+        return editor
+    }
+}
+
 /// A small slop keeps ordinary clicks from becoming accidental drags.
 struct CompactDrag {
     let pointer: CGPoint

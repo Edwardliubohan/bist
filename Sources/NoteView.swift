@@ -8,7 +8,7 @@ struct NotePane: View {
         VStack(alignment: .leading, spacing: 10) {
             NoteEditor(text: Binding(get: { note.text }, set: { note.update($0) }))
                 .foregroundColor(ink)
-                .bistTextEntry()
+                .bistInteractionRegion(.text)
                 .accessibilityLabel("Note")
                 .accessibilityHint("One plain-text note. Changes save automatically on this Mac.")
             if let error = note.error {
@@ -29,8 +29,17 @@ struct NotePane: View {
 
 /// Own the native text container so its final empty line participates in sizing
 /// and scrolling. SwiftUI's lazily laid out TextEditor can miss that fragment.
-private struct NoteEditor: NSViewRepresentable {
+struct NoteEditor: NSViewRepresentable {
     @Binding var text: String
+    private static let paragraph: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 5
+        return style
+    }()
+    private static let attributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(ink), .paragraphStyle: paragraph
+    ]
+
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
     func makeNSView(context: Context) -> NSScrollView {
         let storage = NSTextStorage()
@@ -49,7 +58,14 @@ private struct NoteEditor: NSViewRepresentable {
         editor.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.textContainerInset = .zero
         editor.drawsBackground = false
+        editor.font = .systemFont(ofSize: 13)
+        editor.textColor = NSColor(ink)
+        editor.insertionPointColor = NSColor(accent)
+        editor.defaultParagraphStyle = Self.paragraph
+        editor.typingAttributes = Self.attributes
         editor.delegate = context.coordinator
+        editor.addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved, .mouseEnteredAndExited],
+                                              owner: editor))
         editor.setAccessibilityLabel("Note")
         editor.setAccessibilityPlaceholderValue("Write a note…")
         editor.setAccessibilityHelp("One plain-text note. Changes save automatically on this Mac.")
@@ -67,19 +83,10 @@ private struct NoteEditor: NSViewRepresentable {
         let wasSuppressed = editor.suppressesReveal
         editor.suppressesReveal = true
         defer { editor.suppressesReveal = wasSuppressed }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 5
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(ink), .paragraphStyle: paragraph
-        ]
-        editor.font = .systemFont(ofSize: 13)
-        editor.textColor = NSColor(ink)
-        editor.insertionPointColor = NSColor(accent)
-        editor.defaultParagraphStyle = paragraph
-        editor.typingAttributes = attributes
         if editor.string != text {
             let selection = editor.selectedRange()
-            editor.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attributes))
+            editor.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: Self.attributes))
+            editor.typingAttributes = Self.attributes
             let length = (text as NSString).length
             let start = min(selection.location, length)
             editor.setSelectedRange(NSRange(location: start, length: min(selection.length, length - start)))
@@ -152,6 +159,22 @@ private struct NoteEditor: NSViewRepresentable {
         private var revealPending = false
         private var needsCaretClearance = false
         var suppressesReveal = false
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseEntered(with event: NSEvent) {
+            super.mouseEntered(with: event)
+            NSCursor.iBeam.set()
+        }
+        override func mouseMoved(with event: NSEvent) {
+            super.mouseMoved(with: event)
+            NSCursor.iBeam.set()
+        }
+        override func mouseExited(with event: NSEvent) {
+            super.mouseExited(with: event)
+            if NSCursor.current == .iBeam { NSCursor.arrow.set() }
+        }
+
         override func setFrameSize(_ newSize: NSSize) {
             let changed = newSize != frame.size
             super.setFrameSize(newSize)
