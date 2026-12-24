@@ -13,6 +13,7 @@ struct InlineSubtaskTests {
         let store = AppStore(directory: directory)
         precondition(store.addTask(title: "Plan the trip") && store.addTask(title: "Water plants"), "Seed tasks")
         let parentID = store.tasks[0].id
+        let otherParentID = store.tasks[1].id
         let state = ChecklistViewState()
         let host = NSHostingView(rootView: ChecklistPane(store: store, openTask: { _ in }, focusRequest: 0,
                                                         reducedMotion: true, viewState: state)
@@ -47,6 +48,20 @@ struct InlineSubtaskTests {
         let order = ActiveChecklist(tasks: store.tasks, collapsedParents: []).entries(for: .shortTerm).map(\.task.title)
         precondition(order == ["Plan the trip", "Book flights", "Pack bags", "Water plants"], "Subtasks appear in entry order: \(order)")
         try snapshot("open")
+
+        editor()!.insertText("Trip draft", replacementRange: NSRange(location: NSNotFound, length: 0))
+        pump(0.2)
+        precondition(editor()?.string == "Trip draft", "The first parent has an unfinished draft")
+        state.inlineSubtaskParentID = otherParentID
+        pump(0.4)
+        precondition(state.inlineSubtaskParentID == otherParentID && editor()?.string == "",
+                     "Switching parents in the same list focuses a fresh subtask field")
+        editor()!.insertText("Check soil", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor()!.insertNewline(nil)
+        pump(0.4)
+        precondition(store.tasks.filter { $0.parentID == otherParentID }.map(\.title) == ["Check soil"],
+                     "Only the new draft is saved under the second parent")
+        precondition(!store.tasks.contains { $0.title == "Trip draft" }, "Switching parents never submits a draft")
 
         window.makeFirstResponder(nil)
         pump(0.4)

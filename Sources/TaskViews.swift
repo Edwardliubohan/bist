@@ -136,10 +136,11 @@ struct ChecklistPane: View {
             let split = inlineAnchor.map { $0.index + 1 } ?? rows.endIndex
             taskRows(rows[..<split], deferred: rows.count > 32, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
             if let inline = inlineAnchor, let parentID = viewState.inlineSubtaskParentID {
+                let inlineID = "inline-subtask-\(parentID)"
                 InlineSubtaskEntry(store: store, parentID: parentID, depth: inline.depth,
-                                   reveal: { scrollProxy.scrollTo("inline-subtask", anchor: .center) },
+                                   reveal: { scrollProxy.scrollTo(inlineID, anchor: .center) },
                                    close: { viewState.inlineSubtaskParentID = nil })
-                    .id("inline-subtask")
+                    .id(inlineID)
                     .transition(.opacity)
                 taskRows(rows[split...], deferred: rows.count > 32, horizon: horizon, visibleIDs: visibleIDs, scrollProxy: scrollProxy)
             }
