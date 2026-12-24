@@ -4,6 +4,8 @@ import SwiftUI
 private final class CaretProbe: NSTextView {
     var refreshes = 0
     var composing = false
+    var ready = true
+    override var shouldDrawInsertionPoint: Bool { ready && super.shouldDrawInsertionPoint }
     override func hasMarkedText() -> Bool { composing || super.hasMarkedText() }
     override func updateInsertionPointStateAndRestartTimer(_ restart: Bool) {
         if restart { refreshes += 1 }
@@ -51,6 +53,29 @@ private final class CaretProbe: NSTextView {
         panel.sendEvent(click)
         expect(editor.refreshes > 0, "Panel restarts native caret after mouse handling even if the editor already owns focus")
         expect(editor.selectedRange() == NSRange(location: 4, length: 0), "Caret refresh preserves the insertion location")
+        pump()
+        editor.ready = false
+        editor.insertionPointColor = .clear
+        panel.sendEvent(click)
+        expect(editor.insertionPointColor == .clear, "A click cannot force a caret before the input context is ready")
+        editor.ready = true
+        pump()
+        expect(editor.insertionPointColor != .clear, "Retry a click when the same editor becomes ready on the next turn")
+        _ = panel.makeFirstResponder(nil)
+        pump()
+        expect(panel.makeFirstResponder(editor), "Delayed editor can acquire focus in an already key panel")
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        editor.insertionPointColor = .clear
+        pump()
+        expect(editor.insertionPointColor != .clear, "Late keyboard focus refreshes the editor without a click or key-window change")
+        editor.ready = false
+        panel.sendEvent(click)
+        editor.ready = true
+        editor.setSelectedRange(NSRange(location: 2, length: 3))
+        editor.insertionPointColor = .clear
+        pump()
+        expect(editor.insertionPointColor == .clear && editor.selectedRange().length == 3, "A deferred retry respects a new selection")
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             panel.appearance = NSAppearance(named: appearance)
             panel.refreshTextInsertionPoint()
@@ -69,6 +94,12 @@ private final class CaretProbe: NSTextView {
         editor.refreshes = 0
         delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
         expect(editor.refreshes > 0, "Completed application activation refreshes the current key editor")
+        editor.ready = false
+        editor.insertionPointColor = .clear
+        delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+        editor.ready = true
+        pump()
+        expect(editor.insertionPointColor != .clear, "An activation before caret readiness retries without a second click")
         editor.composing = true
         editor.refreshes = 0
         panel.refreshTextInsertionPoint()

@@ -51,10 +51,16 @@ struct SurfacePerformance {
             queue.refresh()
             precondition(queue.jobs.count == 500 && queue.error == nil)
         }
+        let nested = CommandLine.arguments.contains("--nested")
         for count in [40, 500] {
             let directory = root.appendingPathComponent("tasks-\(count)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let tasks = (0..<count).map { TaskItem(title: "Draft task \($0)", horizon: $0 < count / 2 ? .shortTerm : .longerTerm) }
+            var tasks = (0..<count).map { TaskItem(title: "Draft task \($0)", horizon: $0 < count / 2 ? .shortTerm : .longerTerm) }
+            if nested {
+                for index in tasks.indices where !index.isMultiple(of: 5) {
+                    tasks[index].parentID = tasks[index - index % 5].id
+                }
+            }
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .custom { try BistDateCoding.encode($0, to: $1) }
             try encoder.encode(BistSnapshot(tasks: tasks)).write(to: directory.appendingPathComponent("state.json"))
@@ -70,7 +76,8 @@ struct SurfacePerformance {
                 for child in view.subviews { if let scroll = scrollView(child) { return scroll } }
                 return nil
             }
-            measure("\(count) task initial layout", count: 5) {
+            let fixture = nested ? "\(count) nested" : "\(count)"
+            measure("\(fixture) task initial layout", count: 5) {
                 autoreleasepool {
                     let pane = ChecklistPane(store: store, openTask: { _ in }, focusRequest: 0,
                                              reducedMotion: true, viewState: ChecklistViewState())
@@ -93,7 +100,7 @@ struct SurfacePerformance {
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             let taskID = tasks[0].id
-            measure("\(count) completion with mounted checklist", count: 7) {
+            measure("\(fixture) completion with mounted checklist", count: 7) {
                 let desired = !store.tasks[0].completed
                 precondition(store.setUserCompletion(id: taskID, completed: desired))
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))

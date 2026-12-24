@@ -80,7 +80,9 @@ The build produces `build/bist.app`. Quit any running instance before rebuilding
 
 `--sessions` opens the panel on Sessions. For visual checks without Screen Recording permission, set `BIST_SNAPSHOT_DIR` to a folder and bist writes its own panel rendering to `panel.png` there every second.
 
-The app respects macOS Reduce Motion and Reduce Transparency; the corresponding launch options and options-menu toggles also allow local testing. `./test.sh` runs the local regression suites.
+The app respects macOS Reduce Motion and Reduce Transparency; the corresponding launch options and options-menu toggles also allow local testing. `./test.sh` runs the local regression suites, including tests that open windows and take focus.
+
+The cross-app editor regression is opt-in. On an idle desktop, `BIST_RUN_NOTE_UI_TESTS=1 ./test.sh` switches between a temporary bist panel and a second process with selected text. It checks the visible caret and typing in a task title and Note, plus selection and Cmd+V in Note, using disposable data and a private pasteboard.
 
 ## Checklist
 

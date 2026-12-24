@@ -1,5 +1,24 @@
 # Bist performance review
 
+## December 24 follow-up
+
+I found that even one subtask made its entire list build every offscreen control. Sections over 32 rows now defer nested rows too. The inline editor stays mounted between two row groups so scrolling cannot discard a draft. Only visible rows count toward the animated scroll height. Small sections still use eager layout.
+
+I compared the working tree at `8561ee3` (including the existing Note handoff changes) with this change using the same optimized native harness. The 500-task fixture has 100 parents with four children each, divided evenly across the two lists. I ran both binaries twice, reversing the order. Each number is a median in milliseconds after a warmup.
+
+| Work | First pair, before → after | Second pair, before → after |
+|---|---:|---:|
+| Initial layout, 500 nested tasks | 3137.773 → 70.661 | 2920.291 → 60.822 |
+| Completion, 500 nested tasks | 352.082 → 35.946 | 476.035 → 24.850 |
+| Initial layout, 40 nested tasks | 298.815 → 218.089 | 145.021 → 206.701 |
+| Completion, 40 nested tasks | 40.057 → 32.354 | 25.226 → 32.062 |
+
+Initial layout was 44–48× faster for the large nested list. Completion did not consistently reach 10×. The small list moved in both directions. These are layout and store operations, not launch times, frame rates, or an app-wide speedup. Deferral moves work to scrolling.
+
+Run `zsh scripts/benchmark-surfaces.sh "$PWD" build/perf/nested --nested` for the new fixture. Replace `"$PWD"` with the earlier source directory to compare with the same harness. The December 19 measurements below use an older baseline.
+
+## December 19 review
+
 December 19, 2026. Five local edits or queries beat 10× at 500 pending tasks. I did not find a defensible 10× multiplier for the whole app. The biggest surprise was how much unrelated task data a single note keystroke read.
 
 ## Mixed local workflow
