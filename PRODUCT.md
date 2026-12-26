@@ -38,7 +38,7 @@ bist sits in the screen corner across all Spaces and reads local agent state (T3
 ## Brand Commitments
 
 - Name `bist`, lowercase.
-- The rounded orange-gradient geometric mark (`Assets/bist-mark.svg`) and its opening turn animation.
+- A folded persimmon ribbon forms the lowercase `b` in `Assets/bist-mark.svg`. Hover curls the stem over the fold. Opening sends the lower end around to the top of the stem in one centered sweep. In the open panel, hovering tucks the tip inward and highlights the close button. Pressing deepens the highlight. Closing retraces the opening sweep in reverse without moving the button. Reduce Motion keeps the ribbon still.
 
 ## Evidence on Hand
 

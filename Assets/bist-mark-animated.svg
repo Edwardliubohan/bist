@@ -1,34 +1,75 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img" aria-labelledby="bist-title bist-description">
   <title id="bist-title">bist</title>
-  <desc id="bist-description">Two opposing rounded orange arcs form a compact orbit with open diagonal space.</desc>
+  <desc id="bist-description">A persimmon ribbon folds back on itself to form a lowercase b.</desc>
   <style>
-    #orbit-upper, #orbit-lower {
-      transform-origin: 12px 12px;
-      transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+    svg { overflow: visible; }
+    .track { stroke-dasharray: 54 70; stroke-dashoffset: var(--start); }
+    @keyframes follow {
+      to { stroke-dashoffset: calc(var(--start) - 124); }
+    }
+    @keyframes center {
+      0%, 95.1%, 100% { transform: translate(0px, 0px); }
+      10% { transform: translate(1.5px, -3.7px); }
+      15% { transform: translate(1.9px, -5.4px); }
+      19.9% { transform: translate(1.9px, -6.3px); }
+      25.1% { transform: translate(1.5px, -7.1px); }
+      29.9% { transform: translate(0.3px, -8.2px); }
+      35.1% { transform: translate(-1.2px, -9.1px); }
+      40.2% { transform: translate(-2.1px, -6.4px); }
+      45.2% { transform: translate(-3.2px, -3.2px); }
+      50.1% { transform: translate(-4.9px, -1.5px); }
+      55.1% { transform: translate(-6.2px, 0.2px); }
+      60.2% { transform: translate(-5.1px, 2px); }
+      64.8% { transform: translate(-3.9px, 3.7px); }
+      70.3% { transform: translate(-3.1px, 4.1px); }
+      74.7% { transform: translate(-2px, 4px); }
+      80.4% { transform: translate(-0.4px, 3.6px); }
+      85% { transform: translate(0.1px, 2.6px); }
     }
     @media (hover: hover) and (pointer: fine) {
-      svg:hover #orbit-upper { transform: rotate(9deg); }
-      svg:hover #orbit-lower { transform: rotate(-9deg); }
+      svg:hover .track { animation: follow 480.77ms cubic-bezier(0.3, 0.12, 0.7, 0.94); }
+      svg:hover .artwork { animation: center 480.77ms linear; }
     }
-    svg:active #orbit-upper { transform: rotate(45deg); }
-    svg:active #orbit-lower { transform: rotate(45deg); }
     @media (prefers-reduced-motion: reduce) {
-      #orbit-upper, #orbit-lower { transition: none; transform: none !important; }
+      svg:hover .track, svg:hover .artwork { animation: none; }
     }
   </style>
   <defs>
-    <linearGradient id="bist-orange" gradientUnits="userSpaceOnUse" x1="4" y1="3" x2="20" y2="21" color-interpolation="sRGB">
-      <stop offset="0" stop-color="#FFC28A"/>
-      <stop offset="0.5" stop-color="#F58A3D"/>
-      <stop offset="1" stop-color="#C9531B"/>
+    <linearGradient id="stem" gradientUnits="userSpaceOnUse" x1="7" y1="2" x2="10" y2="14" color-interpolation="sRGB">
+      <stop offset="0" stop-color="#FF8037"/>
+      <stop offset="0.55" stop-color="#F74A16"/>
+      <stop offset="1" stop-color="#B8240B"/>
     </linearGradient>
+    <linearGradient id="turn" gradientUnits="userSpaceOnUse" x1="11" y1="22" x2="16" y2="10" color-interpolation="sRGB">
+      <stop offset="0" stop-color="#FF5220"/>
+      <stop offset="0.6" stop-color="#F43B15"/>
+      <stop offset="1" stop-color="#BC200C"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="5" y1="20" x2="17" y2="7" color-interpolation="sRGB">
+      <stop offset="0" stop-color="#FF6525"/>
+      <stop offset="1" stop-color="#FF913E"/>
+    </linearGradient>
+    <linearGradient id="sweep" gradientUnits="userSpaceOnUse" x1="5" y1="23" x2="22" y2="2">
+      <stop offset="0" stop-color="#C12B10"/>
+      <stop offset="0.5" stop-color="#FF5520"/>
+      <stop offset="1" stop-color="#FF903E"/>
+    </linearGradient>
+    <mask id="reveal-stem" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+      <path class="track" style="--start: 0" pathLength="15" fill="none" stroke="white" stroke-width="10" stroke-linejoin="round" d="M 9.15 2.25 C 11.2 6.69 6 12 5 18"/>
+    </mask>
+    <mask id="reveal-fold" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+      <path class="track" style="--start: 15" pathLength="18" fill="none" stroke="white" stroke-width="10" stroke-linejoin="round" d="M 2.25 18 C 5 18 6 17 8 15 L 11 12 C 13 10 16 10 21 10"/>
+    </mask>
+    <mask id="reveal-turn" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+      <path class="track" style="--start: 33" pathLength="21" fill="none" stroke="white" stroke-width="10" stroke-linejoin="round" d="M 17 7 C 22 14 16 19.5 12 19.5 L 4.5 19.5"/>
+    </mask>
   </defs>
-  <g id="bist-orbit" fill="none" stroke="url(#bist-orange)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
-    <g id="orbit-upper">
-      <path d="M 8.25 5.504809 C 10.570508 4.165064 13.429492 4.165064 15.75 5.504809 C 18.070508 6.844555 19.5 9.320508 19.5 12"/>
-    </g>
-    <g id="orbit-lower">
-      <path d="M 15.75 18.495191 C 13.429492 19.834936 10.570508 19.834936 8.25 18.495191 C 5.929492 17.155445 4.5 14.679492 4.5 12"/>
-    </g>
+  <g class="artwork">
+  <path class="track" style="--start: 54" pathLength="70" fill="none" stroke="url(#sweep)" stroke-width="5.4" stroke-linejoin="round" d="M 6.5 19.5 C -1 19.5 -1 27 8 27 C 18 27 27 20 26 10 C 25 -2 12 -5 8.7 4.4"/>
+  <g id="bist-ribbon">
+    <path mask="url(#reveal-stem)" fill="url(#stem)" d="M 3 15.5 L 6 4 L 12.5 1 L 8.1 17.87 L 3.3 18 C 2.85 17.55 2.65 16.85 3 15.5 Z"/>
+    <path mask="url(#reveal-turn)" fill="url(#turn)" d="M 4.9 21.5 C 5.6 21.85 6.5 22 7.5 22 L 11.5 22 C 16.4 22 20 19.2 21.2 14.4 C 21.9 11.6 21.3 9.3 19.8 7.9 L 17.2 8.8 L 16 14 C 15.6 15.8 14.1 17 12 17 L 9.4 17 L 6.4 17 Z"/>
+    <path mask="url(#reveal-fold)" fill="url(#fold)" d="M 3 15.5 C 2.45 17.6 3.9 16.9 5.5 15.3 L 12.4 8.4 C 14.8 6 17.9 6.13 19.8 7.9 C 21.35 9.35 19.25 12.1 16 14 C 16.4 12.2 15.1 11.3 13.7 12.7 L 4.9 21.5 C 3 20.55 2.24 18.41 3 15.5 Z"/>
+  </g>
   </g>
 </svg>

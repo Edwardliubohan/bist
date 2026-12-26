@@ -1,19 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img" aria-labelledby="bist-title bist-description">
   <title id="bist-title">bist</title>
-  <desc id="bist-description">Two opposing rounded orange arcs form a compact orbit with open diagonal space.</desc>
+  <desc id="bist-description">A persimmon ribbon folds back on itself to form a lowercase b.</desc>
   <defs>
-    <linearGradient id="bist-orange" gradientUnits="userSpaceOnUse" x1="4" y1="3" x2="20" y2="21" color-interpolation="sRGB">
-      <stop offset="0" stop-color="#FFC28A"/>
-      <stop offset="0.5" stop-color="#F58A3D"/>
-      <stop offset="1" stop-color="#C9531B"/>
+    <linearGradient id="stem" gradientUnits="userSpaceOnUse" x1="7" y1="2" x2="10" y2="14" color-interpolation="sRGB">
+      <stop offset="0" stop-color="#FF8037"/>
+      <stop offset="0.55" stop-color="#F74A16"/>
+      <stop offset="1" stop-color="#B8240B"/>
+    </linearGradient>
+    <linearGradient id="turn" gradientUnits="userSpaceOnUse" x1="11" y1="22" x2="16" y2="10" color-interpolation="sRGB">
+      <stop offset="0" stop-color="#FF5220"/>
+      <stop offset="0.6" stop-color="#F43B15"/>
+      <stop offset="1" stop-color="#BC200C"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="5" y1="20" x2="17" y2="7" color-interpolation="sRGB">
+      <stop offset="0" stop-color="#FF6525"/>
+      <stop offset="1" stop-color="#FF913E"/>
     </linearGradient>
   </defs>
-  <g id="bist-orbit" fill="none" stroke="url(#bist-orange)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
-    <g id="orbit-upper">
-      <path d="M 8.25 5.504809 C 10.570508 4.165064 13.429492 4.165064 15.75 5.504809 C 18.070508 6.844555 19.5 9.320508 19.5 12"/>
-    </g>
-    <g id="orbit-lower">
-      <path d="M 15.75 18.495191 C 13.429492 19.834936 10.570508 19.834936 8.25 18.495191 C 5.929492 17.155445 4.5 14.679492 4.5 12"/>
-    </g>
+  <g id="bist-ribbon">
+    <path fill="url(#stem)" d="M 3 15.5 L 6 4 L 12.5 1 L 8.1 17.87 L 3.3 18 C 2.85 17.55 2.65 16.85 3 15.5 Z"/>
+    <path fill="url(#turn)" d="M 4.9 21.5 C 5.6 21.85 6.5 22 7.5 22 L 11.5 22 C 16.4 22 20 19.2 21.2 14.4 C 21.9 11.6 21.3 9.3 19.8 7.9 L 17.2 8.8 L 16 14 C 15.6 15.8 14.1 17 12 17 L 9.4 17 L 6.4 17 Z"/>
+    <path fill="url(#fold)" d="M 3 15.5 C 2.45 17.6 3.9 16.9 5.5 15.3 L 12.4 8.4 C 14.8 6 17.9 6.13 19.8 7.9 C 21.35 9.35 19.25 12.1 16 14 C 16.4 12.2 15.1 11.3 13.7 12.7 L 4.9 21.5 C 3 20.55 2.24 18.41 3 15.5 Z"/>
   </g>
 </svg>

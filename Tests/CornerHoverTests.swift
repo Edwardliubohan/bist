@@ -58,11 +58,107 @@ struct CornerHoverTests {
         precondition(!state.corner.isHovered, "Leaving the window still clears hover")
         state.setExpanded(false, animated: false)
         pump()
+        pump()
+        func logoChroma() -> [CGFloat] {
+            host.layoutSubtreeIfNeeded()
+            let target = host.convert(view.bounds.insetBy(dx: 8, dy: 8), from: view)
+            let bitmap = host.bitmapImageRepForCachingDisplay(in: target)!
+            host.cacheDisplay(in: target, to: bitmap)
+            return (0..<bitmap.pixelsHigh).flatMap { row in
+                (0..<bitmap.pixelsWide).map { column in
+                    let color = bitmap.colorAt(x: column, y: row)!.usingColorSpace(.sRGB)!
+                    return (color.redComponent - color.blueComponent) * color.alphaComponent
+                }
+            }
+        }
+        func waitForMark(line: UInt = #line, _ matches: ([CGFloat]) -> Bool) -> [CGFloat] {
+            let deadline = Date(timeIntervalSinceNow: 3)
+            var previous = logoChroma()
+            repeat {
+                pump()
+                let current = logoChroma()
+                if current == previous && matches(current) { return current }
+                previous = current
+            } while Date() < deadline
+            preconditionFailure("Native logo did not settle into the expected hover state", line: line)
+        }
+        let compactMark = waitForMark { _ in true }
+        precondition(compactMark.contains { $0 > 0.6 }, "Compact mark is visible")
+        func markIsPinned(_ current: [CGFloat]) -> Bool {
+            guard current.count == compactMark.count else { return false }
+            let hoverTintAndRounding: CGFloat = 0.045 + 2.0 / 255.0
+            for (before, after) in zip(compactMark, current) where max(before, after) >= 0.25 {
+                if abs(before - after) > hoverTintAndRounding { return false }
+            }
+            return true
+        }
         panel.testPointer = NSPoint(x: 336, y: 536)
         view.mouseEntered(with: entered)
         precondition(state.corner.isHovered && state.cornerHighlighted, "Compact logo retains hover feedback")
+        let looseMark = waitForMark { !markIsPinned($0) }
+        let changed = zip(compactMark, looseMark).filter { abs($0 - $1) > 0.15 }.count
+        precondition(changed < compactMark.count / 5, "Hover should only tease the first fold")
+        pump()
+        pump()
+        precondition(logoChroma() == looseMark, "Holding hover should not loop")
+        panel.testPointer = NSPoint(x: -10, y: -10)
+        view.mouseExited(with: exited)
+        _ = waitForMark { $0 == compactMark }
+        panel.testPointer = NSPoint(x: 336, y: 536)
+        view.mouseEntered(with: entered)
+        _ = waitForMark { $0 == looseMark }
+        state.setExpanded(true, animated: true)
+        pump()
+        state.setExpanded(false, animated: true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+        precondition(markIsPinned(logoChroma()), "A short reversal must return without a full second sweep")
+        panel.testPointer = NSPoint(x: -10, y: -10)
         view.stopTracking()
         precondition(!state.corner.isHovered, "Dismantling clears hover and cancels the timer")
+        pump()
+        pump()
+        precondition(logoChroma() == compactMark, "The settled logo must match its initial pixels")
+        state.setExpanded(true, animated: false)
+        state.reveal = 1
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
+        let openMark = waitForMark { _ in true }
+        panel.testPointer = NSPoint(x: 336, y: 536)
+        view.mouseEntered(with: entered)
+        let closeCue = waitForMark { current in
+            zip(openMark, current).contains { abs($0 - $1) > 0.2 }
+        }
+        pump()
+        precondition(logoChroma() == closeCue, "The close cue must hold without replaying the sweep")
+        panel.testPointer = NSPoint(x: 180, y: 280)
+        view.mouseExited(with: exited)
+        _ = waitForMark { $0 == openMark }
+        panel.testPointer = NSPoint(x: 336, y: 536)
+        view.mouseEntered(with: entered)
+        _ = waitForMark { $0 == closeCue }
+        state.setExpanded(false)
+        state.reveal = 0
+        var closingFrames = Set<[CGFloat]>()
+        for _ in 0..<12 {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+            let current = logoChroma()
+            let changed = zip(compactMark, current).filter { abs($0 - $1) > 0.15 }.count
+            if changed > compactMark.count / 5 { closingFrames.insert(current) }
+        }
+        precondition(closingFrames.count >= 3, "Closing must sweep the full ribbon, not just relax the hover curl")
+        _ = waitForMark { $0 == compactMark }
+        pump()
+        precondition(logoChroma() == compactMark, "Closing must settle without a second movement")
+        panel.testPointer = NSPoint(x: -10, y: -10)
+        view.stopTracking()
+        state.reduced = true
+        panel.testPointer = NSPoint(x: 336, y: 536)
+        view.mouseEntered(with: entered)
+        pump()
+        pump()
+        precondition(markIsPinned(logoChroma()), "Reduce Motion should keep the fold still on hover")
+        panel.testPointer = NSPoint(x: -10, y: -10)
+        view.stopTracking()
+        state.reduced = false
         // Exercise the actual preview host, geometry updates, and AppKit scroll view.
         let previewStore = AppStore(directory: directory.appendingPathComponent("preview"), demo: false)
         let preview = PreviewPanelController(store: previewStore)

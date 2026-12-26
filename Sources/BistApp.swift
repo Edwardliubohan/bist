@@ -10,7 +10,7 @@ final class PanelState: ObservableObject {
     }
     func setHovered(_ value: Bool) {
         guard corner.isHovered != value else { return }
-        cornerHighlighted = value
+        cornerHighlighted = value && !isTransitioning
         if value { corner.pointerEntered() } else { corner.pointerExited() }
         hoverChanged?(value)
     }
@@ -106,7 +106,7 @@ final class PanelState: ObservableObject {
     func toggle() { setExpanded(!expanded) }
     func setExpanded(_ value: Bool, animated: Bool = true) {
         detailID = nil; showSessionForm = false; showInbox = false; showAgentResults = false; showSettings = false
-        if !value { cornerHighlighted = false }
+        cornerHighlighted = false
         expanded = value; resize?(value, animated)
     }
     func dismiss(animated: Bool = true) {
@@ -124,21 +124,28 @@ final class FloatingPanel: NSPanel {
     private var caretRefreshPending = false
     override var contentView: NSView? {
         didSet {
-            // AppKit inserts sheet dimming beside the content view. Clip their
-            // common native container so that overlay cannot square off the
-            // transparent corners outside the panel's own reveal mask.
-            if let container = contentView?.superview {
-                container.wantsLayer = true
-                container.layer?.cornerRadius = CornerLayout.cornerRadius
-                container.layer?.masksToBounds = true
-            }
+            contentView?.superview?.wantsLayer = true
+            setSheetClipping(attachedSheet != nil)
         }
+    }
+    private func setSheetClipping(_ active: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView?.superview?.layer?.cornerRadius = active ? CornerLayout.cornerRadius : 0
+        contentView?.superview?.layer?.masksToBounds = active
+        CATransaction.commit()
+    }
+    @objc private func sheetVisibilityChanged(_ notification: Notification) {
+        setSheetClipping(notification.name == NSWindow.willBeginSheetNotification)
     }
     override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing backingStoreType: NSWindow.BackingStoreType, defer flag: Bool) {
         // A floating utility must be able to take keyboard focus while app
         // activation is still pending. An activating borderless panel can
         // receive the first text click without ever becoming key on cold launch.
         super.init(contentRect: contentRect, styleMask: style.union(.nonactivatingPanel), backing: backingStoreType, defer: flag)
+        for name in [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(sheetVisibilityChanged(_:)), name: name, object: self)
+        }
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -273,8 +280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func updateDraggedFrame(_ origin: CGPoint, pointer: CGPoint) {
         guard let screen = screen(for: pointer) else { return }
-        let frame = CornerLayout.pixelAligned(CornerLayout.dragFrame(expanded: draggingExpanded, origin: origin, visibleFrame: screen.visibleFrame,
-                                                                    expandedSize: state.preferredOpenSize), scale: screen.backingScaleFactor)
+        let frame = CornerLayout.windowAligned(CornerLayout.dragFrame(expanded: draggingExpanded, origin: origin,
+                                                                       visibleFrame: screen.visibleFrame, expandedSize: state.preferredOpenSize))
         applyDraggedFrame(frame, visibleFrame: screen.visibleFrame)
     }
 
@@ -562,9 +569,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let screen = point.flatMap({ self.screen(for: $0) }) ?? panel?.screen ?? NSScreen.main else { return }
         let requestedAnchor = compactOrigin.map { CornerLayout.frame(expanded: false, visibleFrame: screen.visibleFrame, compactOrigin: $0) }
             ?? CornerLayout.frame(expanded: false, visibleFrame: screen.visibleFrame)
-        let anchor = CornerLayout.pixelAligned(requestedAnchor, scale: screen.backingScaleFactor)
-        let open = CornerLayout.frame(expanded: true, visibleFrame: screen.visibleFrame, compactOrigin: anchor.origin,
-                                      expandedSize: state.preferredOpenSize)
+        let anchor = CornerLayout.windowAligned(requestedAnchor)
+        let open = CornerLayout.windowAligned(CornerLayout.frame(expanded: true, visibleFrame: screen.visibleFrame,
+                                                                 compactOrigin: anchor.origin, expandedSize: state.preferredOpenSize))
         let target = expanded ? open : anchor
         // Idempotent opens (Settings / menu / shortcuts) cannot restart a reveal.
         let motionDisabled = reduceWindowMotion || state.reduced || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -599,7 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.isTransitioning = true
         // A single stable native window covers both endpoints. Window-server
         // rounding and SwiftUI relayout no longer happen on every animation frame.
-        let stage = open.union(anchor).union(visible)
+        let stage = CornerLayout.windowAligned(open.union(anchor).union(visible))
         let startRect = visible.offsetBy(dx: -stage.minX, dy: -stage.minY)
         let targetRect = target.offsetBy(dx: -stage.minX, dy: -stage.minY)
         let distance = max(abs(visible.width - target.width) / max(1, open.width - anchor.width),
@@ -633,6 +640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let targetReveal: Double = expanded ? 1 : 0
             if state.reveal != targetReveal { state.reveal = targetReveal }
             if state.isTransitioning { state.isTransitioning = false }
+            if expanded { state.cornerHighlighted = state.corner.isHovered }
         }
         panel.setFrame(target, display: false)
         surface?.frame = CGRect(origin: .zero, size: target.size)
@@ -810,7 +818,8 @@ struct BistView: View {
     private func syncSurfaceAppearance() { state.syncSurfaceAppearance?(state.transparency, opaque) }
     var collapsed: some View {
         BistButton(focusRadius: 13) { state.toggle() } label: {
-            BistFace(size: 25, isHovered: state.corner.isHovered, isExpanded: state.expanded, reduceMotion: reduceMotion || state.reduced)
+            BistFace(size: 25, isExpanded: state.expanded, isHovered: state.cornerHighlighted,
+                     reduceMotion: reduceMotion || state.reduced)
                 .overlay(alignment: .topTrailing) {
                     if active.contains(where: { $0.lane == .attention }) {
                         Circle().fill(accent).frame(width: 4, height: 4)
@@ -821,7 +830,7 @@ struct BistView: View {
                 .frame(width: CornerLayout.compactHitSize.width, height: CornerLayout.compactHitSize.height)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(CornerButtonStyle(hovered: state.cornerHighlighted, feedback: 1 - state.reveal))
+        .buttonStyle(CornerButtonStyle(hovered: state.cornerHighlighted, feedback: 1 - 0.2 * state.reveal))
         .background {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(ivory)
