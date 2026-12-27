@@ -247,11 +247,14 @@ struct ProjectEngine: Sendable {
     }
     private static func forget(_ process: Process) {
         lock.lock(); defer { lock.unlock() }
+        stop(process)
         running[ObjectIdentifier(process)] = nil
     }
     private static func stop(_ process: Process) {
         let pid = process.processIdentifier
-        if process.isRunning, pid > 1 { kill(getpgid(pid) == pid ? -pid : pid, SIGKILL) }
+        guard pid > 1 else { return }
+        // The group outlives its leader, so helpers left behind go too.
+        if kill(-pid, SIGKILL) != 0, process.isRunning { kill(pid, SIGKILL) }
     }
     /// Quitting must not leave a model running. Nothing starts after this
     /// unless `reopen` is set, which only tests need.

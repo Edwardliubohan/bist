@@ -59,6 +59,9 @@ struct ProjectEngineTests {
             signal.signal(signal.SIGTERM,signal.SIG_IGN)
             (root/'pid').write_text(str(os.getpid()))
             time.sleep(30)
+        if 'helper' in prompt:
+            helper = subprocess.Popen(['/bin/sleep','60'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            (root/'pid').write_text(str(helper.pid))
         if 'unsigned' in prompt:
             print('Not logged in',file=sys.stderr)
             sys.exit(1)
@@ -122,6 +125,12 @@ struct ProjectEngineTests {
             precondition(kill(pid, 0) == -1 && errno == ESRCH)
             try manager.removeItem(at: pidFile)
         }
+        // A helper left behind by a finished command goes with it.
+        _ = try await ProjectEngine(kind: .claude, executableOverride: executable.path, timeout: 15).file([item("helper")], projects: [project])
+        let helper = try Int32(String(contentsOf: pidFile, encoding: .utf8))!
+        for _ in 0..<50 where kill(helper, 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(kill(helper, 0) == -1 && errno == ESRCH, "A finished command leaves no helper running")
+        try manager.removeItem(at: pidFile)
         // Quitting kills whatever is running and refuses to start more.
         let engine = ProjectEngine(kind: .claude, executableOverride: executable.path, timeout: 15)
         let running = Task { try await engine.file([item("hang")], projects: [project]) }

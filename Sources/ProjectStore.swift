@@ -459,16 +459,19 @@ final class ProjectStore: ObservableObject {
         scheduleEngineFiling()
     }
 
-    private func apply(_ decisions: [UUID: UUID], records: [String: ProjectFiling]) {
-        guard !decisions.isEmpty else { return }
+    /// False when the tasks could not be saved.
+    @discardableResult
+    private func apply(_ decisions: [UUID: UUID], records: [String: ProjectFiling]) -> Bool {
+        guard !decisions.isEmpty else { return true }
         let filed = store.fileTasks(decisions)
-        guard !filed.isEmpty else { return }
+        guard !filed.isEmpty else { return false }
         for id in filed {
             filings[id.uuidString] = records[id.uuidString]
             lastLabels[id] = decisions[id].map { [$0] } ?? []
         }
         save()
         recompute()
+        return true
     }
 
     private var projectSignature: String { store.labels.map(\.name).sorted().joined(separator: "|") }
@@ -539,7 +542,11 @@ final class ProjectStore: ObservableObject {
                 filings[item.id] = filing
             }
         }
-        apply(decisions, records: records)
+        if !apply(decisions, records: records) {
+            // Asking again would cost the same and fail the same way.
+            engineRetryAfter = now.addingTimeInterval(600)
+            engineAgain = false
+        }
         save()
         recompute()
     }
@@ -738,9 +745,11 @@ final class ProjectStore: ObservableObject {
     }
 
     /// Finishes a pending note save before the panel closes or the app quits.
-    func flush() {
-        guard unsaved else { return }
+    @discardableResult
+    func flush() -> Bool {
+        guard unsaved else { return true }
         save()
+        return !unsaved
     }
 
     private func write() {

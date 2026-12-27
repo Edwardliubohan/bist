@@ -534,10 +534,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Text typed in the last moment saves first. If some of it can't, ask.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard state.saveDrafts?() == false else { return .terminateNow }
+        let tasksSaved = state.saveDrafts?() ?? true
+        let projectsSaved = projects?.flush() ?? true
+        guard !tasksSaved || !projectsSaved else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "Some task text isn’t saved"
-        alert.informativeText = "A task has an empty name, an unfinished link, or changed somewhere else while you were editing."
+        alert.messageText = tasksSaved ? "Project changes aren’t saved" : "Some task text isn’t saved"
+        alert.informativeText = tasksSaved ? "bist couldn’t write to its data folder. Your latest project notes or goals would be lost." : "A task has an empty name, an unfinished link, or changed somewhere else while you were editing."
         alert.addButton(withTitle: "Keep editing")
         alert.addButton(withTitle: "Quit anyway")
         NSApp.activate(ignoringOtherApps: true)

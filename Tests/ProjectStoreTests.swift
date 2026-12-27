@@ -225,6 +225,20 @@ struct ProjectStoreTests {
         for _ in 0..<200 where quiet.email.count < 5 { try await Task.sleep(nanoseconds: 5_000_000) }
         expect(quiet.email.count >= 5, "They start again later")
 
+        // Tasks that can't be saved are not sent again and again
+        let stuckCalls = Calls()
+        let stuckStore = AppStore(directory: try folder("stuck"))
+        let stuck = ProjectStore(store: stuckStore, intelligence: pretend(stuckCalls))
+        let target = stuck.create(name: "Zed", color: .blue, symbol: "star")!
+        for index in 0..<41 { stuckStore.addTask(title: "Errand \(index)") }
+        stuck.accept([])
+        stuckStore.persistSnapshot = { _, _, _ in throw Offline() }
+        stuckCalls.answer = { items, _ in items.map { FilingResult(itemID: $0.id, projectID: target, confidence: 1, reason: "") } }
+        await stuck.fileWithEngine()
+        expect(stuckCalls.filed.count == 1 && stuckStore.tasks.allSatisfy { $0.labelIDs.isEmpty }, "A refused write files nothing")
+        try await Task.sleep(nanoseconds: 4_200_000_000)
+        expect(stuckCalls.filed.count == 1, "A refused write waits before asking again")
+
         // Learned examples reach sessions, and links follow their task
         store.addTask(title: "Quarterly zebra migration", labelIDs: [ratchet])
         projects.reconcile()
@@ -251,7 +265,7 @@ struct ProjectStoreTests {
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
         projects.update(life) { $0.goal = "Settle in soon" }
-        expect(projects.error != nil, "A failed save is reported")
+        expect(projects.error != nil && !projects.flush(), "A failed save is reported, also to Quit")
         try FileManager.default.removeItem(at: file)
         projects.flush()
         expect(projects.error == nil && ProjectStore(store: AppStore(directory: home), intelligence: pretend(Calls())).profile(life).goal == "Settle in soon",

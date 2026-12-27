@@ -45,7 +45,7 @@ struct SessionsPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let job = bobot.jobs.first(where: { $0.id == selectedBobotID }) {
+            if let job = jobs.first(where: { $0.id == selectedBobotID }) {
                 detailBar(title: "Inbox", current: "bobot:\(job.id)", openTitle: nil, open: nil)
                 BobotJobDetail(job: job, bobot: bobot).padding(.horizontal, 8)
             } else if let session = selected {
