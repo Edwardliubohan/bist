@@ -235,6 +235,32 @@ struct ProjectEngine: Sendable {
         return .failed
     }
 
+    private static let lock = NSLock()
+    private static var running: [ObjectIdentifier: Process] = [:]
+    private static var closed = false
+
+    private static func start(_ process: Process) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed, (try? process.run()) != nil else { return false }
+        running[ObjectIdentifier(process)] = process
+        return true
+    }
+    private static func forget(_ process: Process) {
+        lock.lock(); defer { lock.unlock() }
+        running[ObjectIdentifier(process)] = nil
+    }
+    private static func stop(_ process: Process) {
+        let pid = process.processIdentifier
+        if process.isRunning, pid > 1 { kill(getpgid(pid) == pid ? -pid : pid, SIGKILL) }
+    }
+    /// Quitting must not leave a model running. Nothing starts after this
+    /// unless `reopen` is set, which only tests need.
+    static func stopAll(reopen: Bool = false) {
+        lock.lock(); defer { lock.unlock() }
+        closed = !reopen
+        running.values.forEach(stop)
+    }
+
     private func run(_ input: Data, spec: Data, fast: Bool, mail: Bool) async throws -> Data {
         try Task.checkCancellation()
         let manager = FileManager.default
@@ -269,7 +295,8 @@ struct ProjectEngine: Sendable {
         process.standardOutput = stdout
         process.standardError = stderr
         let deadline = ContinuousClock.now.advanced(by: .seconds(fast ? timeout : timeout * 2))
-        do { try process.run() } catch { throw ProjectEngineError.failed }
+        guard Self.start(process) else { throw ProjectEngineError.failed }
+        defer { Self.forget(process) }
         do {
             while process.isRunning {
                 guard ContinuousClock.now < deadline else { throw ProjectEngineError.timedOut }
@@ -278,8 +305,7 @@ struct ProjectEngine: Sendable {
             try Task.checkCancellation()
         } catch {
             if process.isRunning {
-                let pid = process.processIdentifier
-                if pid > 1 { kill(getpgid(pid) == pid ? -pid : pid, SIGKILL) }
+                Self.stop(process)
                 let stop = ContinuousClock.now.advanced(by: .seconds(1))
                 while process.isRunning && ContinuousClock.now < stop { await Task.yield() }
             }

@@ -165,10 +165,14 @@ struct ConnectionSettings: View {
                  ? "Uses the \(projects.settings.engine == .claude ? "Claude Code" : "Codex") sign-in already on this Mac."
                  : "\(projects.settings.engine == .claude ? "Claude Code" : "Codex") isn’t installed on this Mac.")
                 .font(BistType.small).foregroundColor(projects.intelligence.isInstalled(projects.settings.engine) ? muted : danger)
+            Text("\(projects.settings.engine.title) always gets task titles, short task notes, project goals and folder names, because that’s how it files things. The switches add more.")
+                .font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Self.sources) { source in
                     sourceRow(source)
                 }
+                KitSwitch(title: "Project notes", detail: "Briefs read that project’s note",
+                          isOn: Binding(get: { projects.settings.shareNotes }, set: { on in projects.updateSettings { $0.shareNotes = on } }))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("About me").font(BistType.body)

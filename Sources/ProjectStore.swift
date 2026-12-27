@@ -52,6 +52,8 @@ struct ProjectSettings: Codable, Equatable {
     var aboutMe = ""
     var autoFile = true
     var autoBrief = true
+    /// Lets briefs read each project’s own note. Off until chosen.
+    var shareNotes = false
     /// Nothing leaves this Mac until the person runs Learn my projects.
     var onboarded = false
 
@@ -63,6 +65,7 @@ struct ProjectSettings: Codable, Equatable {
         aboutMe = try v.decodeIfPresent(String.self, forKey: .aboutMe) ?? ""
         autoFile = try v.decodeIfPresent(Bool.self, forKey: .autoFile) ?? true
         autoBrief = try v.decodeIfPresent(Bool.self, forKey: .autoBrief) ?? true
+        shareNotes = try v.decodeIfPresent(Bool.self, forKey: .shareNotes) ?? false
         onboarded = try v.decodeIfPresent(Bool.self, forKey: .onboarded) ?? false
     }
 }
@@ -129,8 +132,13 @@ final class ProjectStore: ObservableObject {
     private var learnTask: Task<Void, Never>?
     private var briefQueue: Task<Void, Never>?
     private var described: [ProjectDescriptor] = []
-    private var describedKey = ""
     private var sessionCache: [String: (key: String, result: UUID?)] = [:]
+    private var unsaved = false
+    private var engineAgain = false
+    private var briefJobs: [UUID: Task<Void, Never>] = [:]
+    private var automaticBrief: UUID?
+    private var briefRetryAfter: [UUID: Date] = [:]
+    private var queueRetryAfter = Date.distantPast
 
     init(store: AppStore, directory: URL? = nil, intelligence: ProjectIntelligence = .live()) {
         self.store = store
@@ -139,7 +147,8 @@ final class ProjectStore: ObservableObject {
         load()
         reconcile()
         Publishers.CombineLatest(store.$tasks, store.$labels).dropFirst()
-            .receive(on: DispatchQueue.main)
+            // One edit often publishes several times. Count once, after the last.
+            .debounce(for: .zero, scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.reconcile() }
             .store(in: &observers)
     }
@@ -169,23 +178,26 @@ final class ProjectStore: ObservableObject {
         return filing
     }
 
-    func descriptor(_ label: TaskLabel) -> ProjectDescriptor {
-        let profile = profile(label.id)
-        let examples = store.tasks.reversed().filter { task in
+    var descriptors: [ProjectDescriptor] {
+        var examples: [UUID: [String]] = [:]
+        for task in store.tasks.reversed() where !task.labelIDs.isEmpty {
             // Only learn from choices the person made or left standing by hand.
-            task.labelIDs.contains(label.id) && filings[task.id.uuidString].map { $0.manual } ?? true
-        }.prefix(12).map(\.title)
-        return ProjectDescriptor(id: label.id, name: label.name, goal: profile.goal,
-                                 aliases: profile.aliases, folders: profile.folders, examples: Array(examples))
+            guard filings[task.id.uuidString]?.manual ?? true else { continue }
+            for id in task.labelIDs where examples[id, default: []].count < 12 { examples[id, default: []].append(task.title) }
+        }
+        return store.labels.map { label in
+            let profile = profile(label.id)
+            return ProjectDescriptor(id: label.id, name: label.name, goal: profile.goal, aliases: profile.aliases,
+                                     folders: profile.folders, examples: examples[label.id] ?? [])
+        }
     }
-    var descriptors: [ProjectDescriptor] { store.labels.map(descriptor) }
 
     /// Any session, including history that is not part of the inbox.
     func project(of session: LocalAgentSession) -> UUID? {
         if let filing = filings[session.id], filing.manual || filing.projectID != nil {
             return label(filing.projectID)?.id
         }
-        let key = "\(session.title)|\(session.directory)|\(describedKey)"
+        let key = "\(session.title)|\(session.directory)"
         if let cached = sessionCache[session.id], cached.key == key { return cached.result }
         let match = ProjectMatcher.match(Self.item(session), projects: described)
         let result = match.flatMap { $0.confidence >= Self.confidenceFloor ? $0.projectID : nil }
@@ -193,9 +205,10 @@ final class ProjectStore: ObservableObject {
         return result
     }
     private func refreshDescribed() {
-        // Examples follow task titles, so sessions only re-match on real changes.
-        described = descriptors
-        describedKey = described.map { ([$0.name] + $0.aliases + $0.folders).joined(separator: ",") }.joined(separator: ";")
+        let latest = descriptors
+        guard latest != described else { return }
+        described = latest
+        sessionCache.removeAll()
     }
 
     // MARK: Editing
@@ -214,9 +227,19 @@ final class ProjectStore: ObservableObject {
         change(&value)
         guard value != settings else { return }
         let resumed = value.autoFile && !settings.autoFile
+        // Anything already on its way was allowed under the old choices.
+        let revoked = value.engine != settings.engine || !settings.sources.isSubset(of: value.sources)
+            || (settings.shareNotes && !value.shareNotes)
         settings = value
+        if revoked {
+            if learning { learnError = "You changed what can be read, so learning stopped. Start it again when you’re ready." }
+            cancelEngineWork()
+        }
+        if !value.autoFile { localTask?.cancel(); engineTask?.cancel() }
+        if !value.autoBrief { cancelAutomaticBriefs() }
+        if revoked { briefRetryAfter = [:]; queueRetryAfter = .distantPast; engineRetryAfter = .distantPast }
         save(after: 0.4)
-        if resumed { scheduleFiling() }
+        if resumed || revoked { scheduleFiling() }
     }
 
     @discardableResult
@@ -242,6 +265,16 @@ final class ProjectStore: ObservableObject {
         filings[session.id] = ProjectFiling(projectID: project, manual: true)
         save()
         recompute()
+    }
+
+    /// A saved link follows your choice, or the task it is linked to.
+    func project(ofLink id: UUID) -> UUID? {
+        if let filing = filings["link:\(id.uuidString)"] { return label(filing.projectID)?.id }
+        return store.tasks.first { $0.linkedSessionID == id && membership[$0.id] != nil }.flatMap { membership[$0.id]?.first }
+    }
+    func setLink(_ id: UUID, project: UUID?) {
+        filings["link:\(id.uuidString)"] = ProjectFiling(projectID: project, manual: true)
+        save()
     }
 
     /// Replaces every tag. One task, one project, is the ordinary case.
@@ -326,10 +359,12 @@ final class ProjectStore: ObservableObject {
         for session in sessions { filed[session.id] = project(of: session) }
         if filed != sessionProjects { sessionProjects = filed }
 
+        var tasksByProject: [UUID: [TaskItem]] = [:]
+        for task in store.tasks { for id in members[task.id] ?? [] { tasksByProject[id, default: []].append(task) } }
+        let sessionsByProject = Dictionary(grouping: sessions.filter { filed[$0.id] != nil }) { filed[$0.id]! }
         var next: [UUID: ProjectStats] = [:]
         for label in store.labels {
-            next[label.id] = Self.stats(tasks: store.tasks.filter { members[$0.id]?.contains(label.id) == true },
-                                        sessions: sessions.filter { filed[$0.id] == label.id },
+            next[label.id] = Self.stats(tasks: tasksByProject[label.id] ?? [], sessions: sessionsByProject[label.id] ?? [],
                                         profile: profiles[label.id], now: now)
         }
         if next != stats { stats = next }
@@ -439,11 +474,16 @@ final class ProjectStore: ObservableObject {
     private var projectSignature: String { store.labels.map(\.name).sorted().joined(separator: "|") }
 
     private func scheduleEngineFiling() {
-        guard settings.onboarded, settings.autoFile, engineTask == nil, Date() > engineRetryAfter else { return }
+        guard settings.onboarded, settings.autoFile, Date() > engineRetryAfter else { return }
+        guard engineTask == nil else { engineAgain = true; return }
+        engineAgain = false
         engineTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            await self?.fileWithEngine()
-            self?.engineTask = nil
+            if !Task.isCancelled { await self?.fileWithEngine() }
+            guard let self else { return }
+            self.engineTask = nil
+            // Something changed, or was left over, while the last request ran.
+            if self.engineAgain { self.scheduleEngineFiling() }
         }
     }
 
@@ -458,11 +498,17 @@ final class ProjectStore: ObservableObject {
                 now.timeIntervalSince($0.modifiedAt) < 14 * 86_400 && sessionProjects[$0.id] == nil && filings[$0.id]?.manual != true
             }.map(Self.item).filter(undecided)
         }
+        if items.count > 40 { engineAgain = true }
         items = Array(items.prefix(40))
         guard !items.isEmpty else { return }
+        let engine = settings.engine
         filingNow = true
         defer { filingNow = false }
-        guard let results = try? await intelligence.file(settings.engine, items, descriptors) else {
+        let results = try? await intelligence.file(engine, items, descriptors)
+        // The person may have changed their mind, or the words, in the meantime.
+        guard !Task.isCancelled, settings.autoFile, settings.engine == engine else { return }
+        guard projectSignature == names else { engineAgain = true; return }
+        guard let results else {
             // Offline or signed out. Local rules keep working in the meantime.
             engineRetryAfter = now.addingTimeInterval(600)
             return
@@ -471,8 +517,14 @@ final class ProjectStore: ObservableObject {
         let byItem = Dictionary(results.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
         var decisions: [UUID: UUID] = [:]
         var records: [String: ProjectFiling] = [:]
-        let waiting = Set(unfiledTasks.map(\.id.uuidString))
+        let waiting = Dictionary(unfiledTasks.map { ($0.id.uuidString, Self.item($0)) }, uniquingKeysWith: { first, _ in first })
+        let present = Dictionary(sessions.map { ($0.id, Self.item($0)) }, uniquingKeysWith: { first, _ in first })
         for item in items where filings[item.id]?.manual != true {
+            // An answer about the old title says nothing about the new one.
+            guard (waiting[item.id] ?? present[item.id]) == item else {
+                if waiting[item.id] != nil { engineAgain = true }
+                continue
+            }
             let result = byItem[item.id]
             guard let projectID = result?.projectID, known.contains(projectID), let result,
                   result.confidence >= Self.confidenceFloor else {
@@ -480,7 +532,7 @@ final class ProjectStore: ObservableObject {
                 continue
             }
             let filing = ProjectFiling(projectID: projectID, manual: false, reason: result.reason, confidence: result.confidence)
-            if waiting.contains(item.id), let id = UUID(uuidString: item.id) {
+            if waiting[item.id] != nil, let id = UUID(uuidString: item.id) {
                 decisions[id] = projectID
                 records[item.id] = filing
             } else if UUID(uuidString: item.id) == nil {
@@ -504,6 +556,24 @@ final class ProjectStore: ObservableObject {
         }
     }
     func cancelLearning() { learnTask?.cancel() }
+
+    private func cancelAutomaticBriefs() {
+        briefQueue?.cancel()
+        if let automaticBrief { briefJobs[automaticBrief]?.cancel() }
+    }
+    private func cancelEngineWork() {
+        learnTask?.cancel()
+        engineTask?.cancel()
+        briefQueue?.cancel()
+        briefJobs.values.forEach { $0.cancel() }
+    }
+    /// Quitting. Saves what is pending and leaves no model running.
+    func shutdown() {
+        flush()
+        localTask?.cancel()
+        cancelEngineWork()
+        ProjectEngine.stopAll()
+    }
 
     private func context(focus: ProjectDescriptor?, days: Double, limit: Int) async -> [ContextExcerpt] {
         let kinds = settings.sources.subtracting([.tasks, .personal, .email])
@@ -570,24 +640,42 @@ final class ProjectStore: ObservableObject {
 
     /// Called as the panel opens. Works through the oldest briefs one by one.
     func refreshStaleBriefs(now: Date = Date()) {
-        guard settings.onboarded, settings.autoBrief, briefQueue == nil else { return }
+        guard settings.onboarded, settings.autoBrief, briefQueue == nil, now > queueRetryAfter else { return }
         let due = store.labels.map(\.id).filter { id in
+            guard now > briefRetryAfter[id] ?? .distantPast else { return false }
             let value = stats[id] ?? ProjectStats()
             guard value.open + value.doneRecently + value.sessions > 0 else { return false }
             return profiles[id]?.brief.map { now.timeIntervalSince($0.generatedAt) > Self.briefLifetime } ?? true
         }.sorted { (profiles[$0]?.brief?.generatedAt ?? .distantPast) < (profiles[$1]?.brief?.generatedAt ?? .distantPast) }
         guard !due.isEmpty else { return }
         briefQueue = Task { [weak self] in
+            var failures = 0
             for id in due.prefix(8) {
-                guard !Task.isCancelled else { break }
-                await self?.refreshBrief(id)
+                guard !Task.isCancelled, let self else { break }
+                self.automaticBrief = id
+                await self.refreshBrief(id)
+                self.automaticBrief = nil
+                if Task.isCancelled { break }
+                guard self.briefErrors[id] != nil else { failures = 0; continue }
+                // One bad project waits an hour. Two in a row means the model is out.
+                self.briefRetryAfter[id] = Date().addingTimeInterval(3600)
+                failures += 1
+                if failures == 2 { self.queueRetryAfter = Date().addingTimeInterval(1800); break }
             }
             self?.briefQueue = nil
         }
     }
 
     func refreshBrief(_ id: UUID) async {
-        guard let label = label(id), !briefing.contains(id) else { return }
+        guard label(id) != nil, briefJobs[id] == nil else { return }
+        let job = Task { await self.writeBrief(id) }
+        briefJobs[id] = job
+        await job.value
+        briefJobs[id] = nil
+    }
+
+    private func writeBrief(_ id: UUID) async {
+        guard label(id) != nil else { return }
         guard intelligence.isInstalled(settings.engine) else {
             briefErrors[id] = "\(settings.engine.title) isn’t installed on this Mac."
             return
@@ -595,15 +683,19 @@ final class ProjectStore: ObservableObject {
         briefing.insert(id)
         briefErrors[id] = nil
         defer { briefing.remove(id) }
-        let descriptor = descriptor(label)
+        guard let descriptor = descriptors.first(where: { $0.id == id }) else { return }
         let excerpts = await context(focus: descriptor, days: 21, limit: 40)
+        // Turning a source off cancels this, so nothing already read is sent.
+        guard !Task.isCancelled else { return }
         let members = tasks(in: id)
         let recent = members.filter { $0.completed && ($0.completedAt.map { Date().timeIntervalSince($0) < 21 * 86_400 } ?? false) }
         do {
-            let brief = try await intelligence.brief(settings.engine, descriptor, profile(id).note,
+            let brief = try await intelligence.brief(settings.engine, descriptor, settings.shareNotes ? profile(id).note : "",
                                                      members.filter { !$0.completed }.map(\.title), recent.map(\.title), excerpts,
                                                      settings.sources.contains(.email) && settings.engine == .claude)
-            guard store.labels.contains(where: { $0.id == id }) else { return }
+            guard !Task.isCancelled, store.labels.contains(where: { $0.id == id }) else { return }
+            briefRetryAfter[id] = nil
+            queueRetryAfter = .distantPast
             update(id) { $0.brief = brief }
         } catch {
             if !Task.isCancelled { briefErrors[id] = Self.message(error) }
@@ -633,6 +725,7 @@ final class ProjectStore: ObservableObject {
     }
 
     private func save(after delay: Double = 0) {
+        unsaved = true
         saveTask?.cancel()
         saveTask = nil
         guard delay > 0 else { write(); return }
@@ -646,7 +739,7 @@ final class ProjectStore: ObservableObject {
 
     /// Finishes a pending note save before the panel closes or the app quits.
     func flush() {
-        guard saveTask != nil else { return }
+        guard unsaved else { return }
         save()
     }
 
@@ -660,6 +753,7 @@ final class ProjectStore: ObservableObject {
                                    filings: filings, settings: settings)
             try encoder.encode(file).write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            unsaved = false
             if error != nil { error = nil }
         } catch {
             self.error = "Couldn’t save project details. Check the data folder and retry."

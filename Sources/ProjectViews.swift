@@ -249,6 +249,10 @@ struct ProjectPage: View {
             }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 24).background(OverlayScrollStyle())
         }.scrollIndicators(.never)
         .onAppear { goal = profile.goal }
+        .onChange(of: goal) {
+            let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if goalFocused { projects.update(label.id, debounce: true) { $0.goal = text } }
+        }
         .onChange(of: profile.goal) { if !goalFocused { goal = profile.goal } }
         .onDisappear { saveGoal(); projects.flush() }
     }
@@ -545,7 +549,7 @@ struct ProjectNotePane: View {
                                      set: { text in projects.update(label.id, debounce: true) { $0.note = text } }))
                 .foregroundColor(ink).bistInteractionRegion(.text).accessibilityLabel("Note for \(label.name)")
             if let error = projects.error { Text(error).font(BistType.small).foregroundColor(danger) }
-            else { Text("Saved on this Mac with \(label.name)").font(BistType.small).foregroundColor(muted) }
+            else { Text(projects.settings.shareNotes ? "Saved on this Mac. Briefs can read it" : "Saved on this Mac with \(label.name)").font(BistType.small).foregroundColor(muted) }
         }.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 16)
             .onDisappear { projects.flush() }
     }

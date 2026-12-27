@@ -11,6 +11,10 @@ struct ProjectStoreTests {
         var answer: ([FilingItem], [ProjectDescriptor]) throws -> [FilingResult] = { _, _ in [] }
         var proposals: [ProjectProposal] = []
         var installed = true
+        var notes: [String] = []
+        var briefFails = false
+        var reading: (() async -> Void)?
+        var filing: (() async -> Void)?
     }
     struct Offline: Error {}
 
@@ -30,14 +34,17 @@ struct ProjectStoreTests {
         func pretend(_ calls: Calls) -> ProjectIntelligence {
             ProjectIntelligence(
                 file: { _, items, projects in
-                    try await MainActor.run { calls.filed.append(items); return try calls.answer(items, projects) }
+                    await calls.filing?()
+                    return try await MainActor.run { calls.filed.append(items); return try calls.answer(items, projects) }
                 },
                 discover: { _, _, _, _ in calls.proposals },
-                brief: { kind, _, _, _, _, _, email in
+                brief: { kind, _, note, _, _, _, email in
                     calls.email.append(email)
+                    calls.notes.append(note)
+                    if calls.briefFails { throw Offline() }
                     return ProjectBrief(summary: "Going well", health: .blocked, nextStep: "Send it", generatedAt: Date(), engine: kind)
                 },
-                read: { kinds, _, _, _ in calls.read.append(kinds); return [] },
+                read: { kinds, _, _, _ in calls.read.append(kinds); await calls.reading?(); return [] },
                 availability: { _ in .ready("") },
                 isInstalled: { _ in calls.installed })
         }
@@ -160,6 +167,76 @@ struct ProjectStoreTests {
         expect(projects.briefErrors[ratchet] != nil && projects.briefing.isEmpty, "A missing engine is explained")
         calls.installed = true
 
+        // Notes are shared only by choice
+        projects.update(life) { $0.note = "Private words" }
+        await projects.refreshBrief(life)
+        expect(calls.notes.last == "", "A note stays out of briefs until it is allowed")
+        projects.updateSettings { $0.shareNotes = true }
+        await projects.refreshBrief(life)
+        expect(calls.notes.last == "Private words", "An allowed note reaches its own brief")
+
+        // Changing your mind stops what was already on its way
+        for change in [{ $0.sources = [.tasks] }, { $0.engine = .chatGPT }, { $0.shareNotes = false }] as [(inout ProjectSettings) -> Void] {
+            projects.updateSettings { $0.sources = [.tasks, .sessions]; $0.engine = .claude; $0.shareNotes = true }
+            let sent = calls.email.count
+            calls.reading = { await MainActor.run { projects.updateSettings(change) } }
+            await projects.refreshBrief(life)
+            expect(calls.email.count == sent, "Nothing read under the old choice is sent")
+            projects.learn()
+            while projects.learning { await Task.yield() }
+            calls.reading = nil
+        }
+        projects.updateSettings { $0.sources = [.tasks, .sessions]; $0.engine = .claude; $0.shareNotes = false }
+
+        // Answers that arrive too late
+        calls.answer = { items, _ in items.map { FilingResult(itemID: $0.id, projectID: life, confidence: 1, reason: "") } }
+        store.addTask(title: "Old wording")
+        let moving = task(store, "Old wording").id
+        projects.reconcile()
+        calls.filing = { await MainActor.run { _ = store.updateTask(id: moving, title: "New wording", notes: "", nextAction: "", source: "", sourceURL: nil, agentHelpRequested: false) } }
+        await projects.fileWithEngine()
+        expect(task(store, "New wording").labelIDs.isEmpty && projects.filings[moving.uuidString] == nil, "An answer about the old title is dropped")
+        calls.filing = { await MainActor.run { projects.updateSettings { $0.autoFile = false } } }
+        await projects.fileWithEngine()
+        expect(task(store, "New wording").labelIDs.isEmpty, "Turning filing off stops the answer on its way")
+        calls.filing = nil
+        projects.updateSettings { $0.autoFile = true }
+        await projects.fileWithEngine()
+        expect(task(store, "New wording").labelIDs == [life], "The new title is asked about again")
+
+        // Failing briefs wait instead of retrying on every open
+        let quiet = Calls()
+        let retryStore = AppStore(directory: try folder("retry"))
+        let retry = ProjectStore(store: retryStore, intelligence: pretend(quiet))
+        for name in ["One", "Two", "Three"] {
+            let id = retry.create(name: name, color: .blue, symbol: "star")!
+            retryStore.addTask(title: "Task \(name)", labelIDs: [id])
+        }
+        retry.reconcile()
+        quiet.briefFails = true
+        retry.accept([])
+        for _ in 0..<200 where quiet.email.count < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        retry.refreshStaleBriefs()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        expect(quiet.email.count == 2, "Two failures pause every automatic brief")
+        quiet.briefFails = false
+        retry.refreshStaleBriefs(now: Date().addingTimeInterval(4000))
+        for _ in 0..<200 where quiet.email.count < 5 { try await Task.sleep(nanoseconds: 5_000_000) }
+        expect(quiet.email.count >= 5, "They start again later")
+
+        // Learned examples reach sessions, and links follow their task
+        store.addTask(title: "Quarterly zebra migration", labelIDs: [ratchet])
+        projects.reconcile()
+        let zebra = LocalAgentSession(provider: .codex, sessionID: UUID(), directory: "/tmp/none", modifiedAt: now)
+        _ = projects.project(of: zebra)
+        projects.update(ratchet) { $0.folders.append("/tmp/none") }
+        expect(projects.project(of: zebra) == ratchet, "A learned folder replaces the earlier answer")
+        let link = UUID()
+        expect(projects.project(ofLink: link) == nil, "An unlinked bookmark has no project")
+        projects.setLink(link, project: life)
+        expect(projects.project(ofLink: link) == life, "A saved link can be filed by hand")
+
         // Saving
         projects.update(life, debounce: true) { $0.note = "Lease ends in May" }
         projects.flush()
@@ -169,6 +246,16 @@ struct ProjectStoreTests {
         let file = home.appendingPathComponent("projects.json")
         let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
         expect(mode == 0o600, "Only this account can read project notes")
+
+        // A failed save is tried again
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        projects.update(life) { $0.goal = "Settle in soon" }
+        expect(projects.error != nil, "A failed save is reported")
+        try FileManager.default.removeItem(at: file)
+        projects.flush()
+        expect(projects.error == nil && ProjectStore(store: AppStore(directory: home), intelligence: pretend(Calls())).profile(life).goal == "Settle in soon",
+               "The next flush finishes a failed save")
 
         // Deleting a project and undoing it
         _ = store.deleteLabel(id: life)
@@ -196,6 +283,40 @@ struct ProjectStoreTests {
         expect(task(store, "Autosave me").notes == "Typed here" && !draft.isDirty, "The saved text matches the page")
         draft.title = "  "
         expect(!draft.autosave(to: store, taskID: item.id) && store.tasks.contains { $0.title == "Autosave me" }, "An empty title never saves")
+        draft.nextAction = "Still saves"
+        draft.sourceURL = "htt"
+        expect(!draft.autosave(to: store, taskID: item.id), "Unfinished text is reported")
+        expect(task(store, "Autosave me").nextAction == "Still saves" && draft.sourceURL == "htt" && draft.isDirty,
+               "A half-typed link holds back only itself")
+        let drafts = TaskInspectorDrafts()
+        drafts.draft(for: task(store, "Autosave me")).notes = "Typed just before quitting"
+        expect(drafts.saveAll(to: store) && task(store, "Autosave me").notes == "Typed just before quitting", "Quitting saves the last words")
+
+        // Thousands of tasks stay quick
+        let manyFolder = try folder("many")
+        let first = AppStore(directory: manyFolder)
+        let ids = (0..<20).map { index -> UUID in let id = UUID(); _ = first.addLabel(id: id, name: "Area \(index)", color: .blue); return id }
+        first.addTask(title: "Seed")
+        let state = manyFolder.appendingPathComponent("state.json")
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: state)) as! [String: Any]
+        let seed = (json["tasks"] as! [[String: Any]])[0]
+        json["tasks"] = (0..<4000).map { index -> [String: Any] in
+            var copy = seed
+            copy["id"] = UUID().uuidString
+            copy["title"] = "Errand number \(index) about paper"
+            copy["labelIDs"] = index % 3 == 0 ? [] : [ids[index % 20].uuidString]
+            return copy
+        }
+        try JSONSerialization.data(withJSONObject: json).write(to: state)
+        let many = AppStore(directory: manyFolder)
+        let big = ProjectStore(store: many, intelligence: pretend(Calls()))
+        expect(many.tasks.count == 4000 && many.labels.count >= 20, "The large sample loads")
+        let clock = ContinuousClock()
+        big.updateSessions((0..<400).map { LocalAgentSession(provider: .codex, sessionID: UUID(), directory: "/tmp/x\($0)", modifiedAt: now) })
+        let counted = clock.measure { big.reconcile() }
+        let filed = clock.measure { big.fileLocally() }
+        print("4000 tasks, 400 sessions. Counting \(counted), filing \(filed)")
+        expect(counted < .milliseconds(400), "Counting thousands of tasks stays quick")
         print("PASS: \(checks) project store checks")
     }
 }

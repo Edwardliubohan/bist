@@ -263,13 +263,20 @@ extension TaskInspectorDraft {
         guard isDirty else { return true }
         let typed = text
         reconcile(with: task)
-        guard incoming == nil, !typed.normalized.title.isEmpty else { return false }
+        guard incoming == nil else { return false }
+        // A half-typed link or an empty title waits. Everything else still saves.
+        var ready = typed
+        if typed.normalized.title.isEmpty { ready.title = task.title }
         let link = typed.normalized.sourceURL
-        guard store.updateTask(id: taskID, title: typed.title, notes: typed.notes, nextAction: typed.nextAction,
-                               source: typed.source, sourceURL: link.isEmpty ? nil : link,
-                               agentHelpRequested: typed.agentHelpRequested) else { return false }
+        if !link.isEmpty, AppStore.safeURL(link) == nil { ready.sourceURL = task.sourceURL ?? "" }
+        if ready.normalized != InspectorText(task: task).normalized {
+            let url = ready.normalized.sourceURL
+            guard store.updateTask(id: taskID, title: ready.title, notes: ready.notes, nextAction: ready.nextAction,
+                                   source: ready.source, sourceURL: url.isEmpty ? nil : url,
+                                   agentHelpRequested: ready.agentHelpRequested) else { return false }
+        }
         if let saved = store.tasks.first(where: { $0.id == taskID }) { rebase(InspectorText(task: saved)) }
-        return true
+        return !isDirty
     }
 }
 
@@ -291,6 +298,15 @@ final class TaskInspectorDrafts: ObservableObject {
         let draft = TaskInspectorDraft(task: task)
         drafts[task.id] = draft
         return draft
+    }
+    /// Saves everything typed so far. False when some text still can't be saved.
+    @MainActor func saveAll(to store: AppStore) -> Bool {
+        let live = Set(store.tasks.map(\.id))
+        var complete = true
+        for (id, draft) in drafts where live.contains(id) && draft.isDirty {
+            complete = draft.autosave(to: store, taskID: id) && complete
+        }
+        return complete
     }
     func retainTasks(ids: Set<UUID>, undoableIDs: @autoclosure () -> Set<UUID>? = nil) {
         if drafts.keys.allSatisfy(ids.contains) {

@@ -117,6 +117,8 @@ final class PanelState: ObservableObject {
     var resize: ((Bool, Bool) -> Void)?
     var hoverChanged: ((Bool) -> Void)?
     var syncPreviewPreferences: ((Bool) -> Void)?
+    /// Set by the panel. Saves text still being typed, false if some can’t be.
+    var saveDrafts: (() -> Bool)?
     var syncSurfaceAppearance: ((Double, Bool) -> Void)?
     func selectTab(_ index: Int) {
         closePages()
@@ -530,7 +532,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) { projects?.flush() }
+    /// Text typed in the last moment saves first. If some of it can't, ask.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard state.saveDrafts?() == false else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Some task text isn’t saved"
+        alert.informativeText = "A task has an empty name, an unfinished link, or changed somewhere else while you were editing."
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: "Quit anyway")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.level = .modalPanel
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+    func applicationWillTerminate(_ notification: Notification) { projects?.shutdown() }
 
     func installEventMonitor() {
         guard monitor == nil else { return }
@@ -844,7 +858,10 @@ struct BistView: View {
                 do { try await Task.sleep(for: .seconds(2)) } catch { break }
             }
         }
-        .onAppear { syncPreviewPreferences(); syncSurfaceAppearance() }
+        .onAppear {
+            syncPreviewPreferences(); syncSurfaceAppearance()
+            state.saveDrafts = { [store, inspectorDrafts] in inspectorDrafts.saveAll(to: store) }
+        }
         .task { await sync.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await sync.refresh() }
@@ -1037,7 +1054,12 @@ struct BistView: View {
     var sessionContent: some View {
         SessionsPane(store: store, connection: localSessions, browser: sessionBrowser, active: state.expanded,
                      addLink: { state.showSessionForm = true },
-                     scope: scope.map { label in { projects.project(of: $0) == label.id } })
+                     scope: scope.map { label in { projects.project(of: $0) == label.id } },
+                     jobScope: scope.map { label in { job in
+                         UUID(uuidString: job.taskID).map { projects.membership[$0]?.contains(label.id) == true } ?? false
+                     } },
+                     linkScope: scope.map { label in { projects.project(ofLink: $0) == label.id } },
+                     projects: projects)
     }
 }
 

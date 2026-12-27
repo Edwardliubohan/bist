@@ -122,5 +122,16 @@ struct ProjectEngineTests {
             precondition(kill(pid, 0) == -1 && errno == ESRCH)
             try manager.removeItem(at: pidFile)
         }
+        // Quitting kills whatever is running and refuses to start more.
+        let engine = ProjectEngine(kind: .claude, executableOverride: executable.path, timeout: 15)
+        let running = Task { try await engine.file([item("hang")], projects: [project]) }
+        for _ in 0..<150 where (try? String(contentsOf: pidFile, encoding: .utf8))?.isEmpty != false { try await Task.sleep(for: .milliseconds(20)) }
+        let pid = try Int32(String(contentsOf: pidFile, encoding: .utf8))!
+        ProjectEngine.stopAll()
+        do { _ = try await running.value; fatalError() } catch {}
+        precondition(kill(pid, 0) == -1 && errno == ESRCH, "Quitting leaves no model running")
+        do { _ = try await engine.file([item("late")], projects: [project]); fatalError() } catch {}
+        ProjectEngine.stopAll(reopen: true)
+        _ = try await engine.file([item("back")], projects: [project])
     }
 }

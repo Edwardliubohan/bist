@@ -12,6 +12,9 @@ struct SessionsPane: View {
     let addLink: () -> Void
     /// Which sessions belong to the chosen project. Nil shows all of them.
     var scope: ((LocalAgentSession) -> Bool)? = nil
+    var jobScope: ((BobotJob) -> Bool)? = nil
+    var linkScope: ((UUID) -> Bool)? = nil
+    var projects: ProjectStore? = nil
     @State private var changedLink = false
     @State private var showFullResponse = false
     @State private var hoveredID: String?
@@ -31,9 +34,14 @@ struct SessionsPane: View {
     private var selected: LocalAgentSession? { browser.selectedID.flatMap { id in sessions.first { $0.id == id } } }
     private var updates: [LocalAgentSession] { browser.inbox(sessions, running: connection.busyIDs, archived: browser.collection == .archived) }
     private var initialLoad: Bool { connection.scan.messages.isEmpty && sessions.isEmpty }
-    private var bobotQuestions: [BobotJob] { bobot.jobs.reversed().filter { $0.pendingQuestion != nil } }
-    private var bobotActive: [BobotJob] { bobot.jobs.reversed().filter { !$0.terminal && $0.pendingQuestion == nil } }
-    private var bobotDone: [BobotJob] { bobot.jobs.reversed().filter(\.terminal) }
+    private var jobs: [BobotJob] {
+        let newest = Array(bobot.jobs.reversed())
+        return jobScope.map { newest.filter($0) } ?? newest
+    }
+    private var links: [SessionItem] { linkScope.map { scope in store.sessions.filter { scope($0.id) } } ?? store.sessions }
+    private var bobotQuestions: [BobotJob] { jobs.filter { $0.pendingQuestion != nil } }
+    private var bobotActive: [BobotJob] { jobs.filter { !$0.terminal && $0.pendingQuestion == nil } }
+    private var bobotDone: [BobotJob] { jobs.filter(\.terminal) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -296,9 +304,19 @@ struct SessionsPane: View {
         Button("Open") { openFromList(session.id) }
         Button(session.openTitle) { open(session) }
         if kind == .unread { Button("Mark as Read") { browser.read(session) } }
+        if let projects { projectMenu(projects, current: projects.project(of: session)) { projects.setSession(session, project: $0) } }
         Divider()
         Button("Copy Workspace Path") {
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(session.directory, forType: .string)
+        }
+    }
+
+    private func projectMenu(_ projects: ProjectStore, current: UUID?, choose: @escaping (UUID?) -> Void) -> some View {
+        Menu("Project") {
+            Picker("Project", selection: Binding(get: { current }, set: choose)) {
+                Text("No project").tag(UUID?.none)
+                ForEach(projects.projects) { Text($0.name).tag(Optional($0.id)) }
+            }.pickerStyle(.inline).labelsHidden()
         }
     }
 
@@ -379,6 +397,7 @@ struct SessionsPane: View {
                     Text("·").foregroundColor(faint)
                     Text(session.meta).foregroundColor(muted).lineLimit(1).truncationMode(.middle)
                         .help((session.directory as NSString).abbreviatingWithTildeInPath)
+                    if let projects { SessionProjectPicker(session: session, projects: projects) }
                 }.font(.system(size: 12))
             }.padding(.bottom, 10)
             Divider()
@@ -512,11 +531,11 @@ struct SessionsPane: View {
     // MARK: Saved links
 
     @ViewBuilder private var savedLinks: some View {
-        if store.sessions.isEmpty {
+        if links.isEmpty {
             emptyState("No saved links", detail: "Keep a link to any agent session close at hand.", symbol: "link")
             BistButton("Add saved link", action: addLink).buttonStyle(TactileStyle(compact: true)).font(.system(size: 12)).frame(maxWidth: .infinity)
         } else { Color.clear.frame(height: 4) }
-        ForEach(store.sessions) { session in
+        ForEach(links) { session in
             let id = "link:\(session.id)"
             HStack(spacing: 8) {
                 BistButton(focusRadius: 7) {
@@ -532,6 +551,7 @@ struct SessionsPane: View {
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Open saved link: \(session.title)")
                 Menu {
+                    if let projects { projectMenu(projects, current: projects.project(ofLink: session.id)) { projects.setLink(session.id, project: $0) } }
                     Button("Remove saved link") { if store.removeSession(id: session.id) { changedLink = true } else { connection.error = store.storeError } }
                 } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().bistPointingHand()
@@ -540,6 +560,21 @@ struct SessionsPane: View {
                 .background(hoveredID == id ? ink.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onHover { inside in hoveredID = inside ? id : hoveredID == id ? nil : hoveredID }
         }
+    }
+}
+
+/// The project a session belongs to, one tap to change.
+private struct SessionProjectPicker: View {
+    let session: LocalAgentSession
+    @ObservedObject var projects: ProjectStore
+    var body: some View {
+        let label = projects.label(projects.project(of: session))
+        ProjectPicker(projects: projects, selection: label?.id) { projects.setSession(session, project: $0) } trigger: { active in
+            HStack(spacing: 4) {
+                if let label { ProjectSymbol(symbol: projects.symbol(label), size: 10).foregroundColor(label.color.tint) }
+                Text(label?.name ?? "Add to project").foregroundColor(label == nil ? accent : ink).lineLimit(1)
+            }.padding(.horizontal, 7).frame(height: 22).background(ink.opacity(active ? 0.09 : 0.05), in: Capsule())
+        }.fixedSize()
     }
 }
 

@@ -31,7 +31,9 @@ A project **is** a tag. I considered a separate project type and decided against
 
 ## Context
 
-bist calls the `claude` and `codex` CLIs already signed in on this Mac, so there are no API keys. Each source has its own switch. Email and Messages start off.
+bist calls the `claude` and `codex` CLIs already signed in on this Mac, so there are no API keys. Each source has its own switch. Email, Messages and project notes start off.
+
+Every request carries task titles, project goals and folder names. Filing also sends the first 300 characters of a task's notes. Settings says so in plain words. Changing the engine or turning a source off cancels work in progress, and quitting bist ends any model it started.
 
 | Source | How |
 | --- | --- |
@@ -41,6 +43,7 @@ bist calls the `claude` and `codex` CLIs already signed in on this Mac, so there
 | claude-mem | its SQLite summaries, read only |
 | Email | the Gmail connector on the Claude account, search and read tools only |
 | Messages | `chat.db`, read only, needs Full Disk Access |
+| Project notes | that project's own note, for its brief only |
 | About me | pasted text, for memories kept only on claude.ai or chatgpt.com |
 
 Everything read is untrusted data. ChatGPT runs in a read-only sandbox. Claude runs with no built-in tools, hooks or plugins, and answers must match a JSON schema.

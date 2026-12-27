@@ -264,12 +264,12 @@ private struct TaskInspectorContent: View {
     private func persist() -> Bool {
         localError = nil
         guard draft.isDirty else { return true }
+        let saved = draft.autosave(to: store, taskID: taskID)
         let text = draft.sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.isEmpty || AppStore.safeURL(text) != nil else {
-            localError = "Use a full http or https link. Your other changes save once the link is fixed."
-            return false
+        if !text.isEmpty, AppStore.safeURL(text) == nil {
+            localError = "The link needs to start with http or https. Everything else is saved."
         }
-        return draft.autosave(to: store, taskID: taskID)
+        return saved
     }
 }
 
