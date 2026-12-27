@@ -538,8 +538,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let projectsSaved = projects?.flush() ?? true
         guard !tasksSaved || !projectsSaved else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = tasksSaved ? "Project changes aren’t saved" : "Some task text isn’t saved"
-        alert.informativeText = tasksSaved ? "bist couldn’t write to its data folder. Your latest project notes or goals would be lost." : "A task has an empty name, an unfinished link, or changed somewhere else while you were editing."
+        alert.messageText = tasksSaved ? "Project changes aren’t saved"
+            : projectsSaved ? "Some task text isn’t saved" : "Task text and project changes aren’t saved"
+        alert.informativeText = [
+            tasksSaved ? nil : "A task has an empty name, an unfinished link, or changed somewhere else while you were editing.",
+            projectsSaved ? nil : "bist couldn’t write to its data folder. Your latest project notes or goals would be lost."
+        ].compactMap { $0 }.joined(separator: "\n\n")
         alert.addButton(withTitle: "Keep editing")
         alert.addButton(withTitle: "Quit anyway")
         NSApp.activate(ignoringOtherApps: true)
