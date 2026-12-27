@@ -8,7 +8,7 @@ struct ProjectActions {
     var openTask: (UUID) -> Void = { _ in }
     var openSession: (LocalAgentSession) -> Void = { _ in }
     var openTab: (Int) -> Void = { _ in }
-    var selectProject: (UUID?) -> Void = { _ in }
+    var selectProject: (UUID?, PageStage.Spot?) -> Void = { _, _ in }
     var newProject: () -> Void = {}
     var editProject: (UUID) -> Void = { _ in }
     var learn: () -> Void = {}
@@ -20,7 +20,32 @@ struct ProjectActions {
 struct PortfolioPage: View {
     @ObservedObject var store: AppStore
     @ObservedObject var projects: ProjectStore
+    let stage: PageStage
     let actions: ProjectActions
+
+    /// Whatever needs a person leads. Then the most recently active one with work left.
+    private var ordered: [TaskLabel] {
+        func rank(_ label: TaskLabel) -> (Int, Date) {
+            let stats = projects.stats[label.id] ?? ProjectStats()
+            let need = stats.health == .needsYou ? 3 : stats.health == .blocked ? 2 : stats.open > 0 ? 1 : 0
+            return (need, stats.lastActivity ?? .distantPast)
+        }
+        guard let lead = store.labels.max(by: { rank($0) < rank($1) }) else { return [] }
+        return [lead] + store.labels.filter { $0.id != lead.id }
+    }
+    private func nextStep(_ label: TaskLabel) -> String? {
+        if let step = projects.profile(label.id).brief?.nextStep, !step.isEmpty { return step }
+        let next = projects.stats[label.id]?.nextTaskID
+        return store.tasks.first { $0.id == next }?.title
+    }
+    private func card(_ label: TaskLabel, lead: Bool) -> some View {
+        ProjectCard(label: label, profile: projects.profile(label.id), stats: projects.stats[label.id] ?? ProjectStats(),
+                    briefing: projects.briefing.contains(label.id), lead: lead, nextStep: lead ? nextStep(label) : nil) {
+            actions.selectProject(label.id, stage.spots[label.id])
+        }
+        .projectSpot(glyph: lead ? 52 : 34, inset: lead ? 18 : 14) { stage.spots[label.id] = $0 }
+        .id(label.id)
+    }
 
     private var waiting: [LocalAgentSession] {
         projects.sessions.filter { $0.needsInput || ($0.awaitingReply && Date().timeIntervalSince($0.modifiedAt) < 3 * 86_400) }
@@ -29,11 +54,12 @@ struct PortfolioPage: View {
     private var unfiled: [TaskItem] { store.tasks.filter { !$0.completed && projects.membership[$0.id] == nil } }
 
     var body: some View {
+        ScrollViewReader { scroll in
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Everything").font(BistType.display)
-                    Text(summary).font(BistType.body).foregroundColor(muted)
+                    Text("Everything").font(BistType.hero)
+                    Text(summary).font(BistType.body).foregroundColor(muted).contentTransition(.numericText())
                 }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                 if !projects.settings.onboarded { LearnInvitation(projects: projects, learn: actions.learn) }
                 if !waiting.isEmpty {
@@ -48,18 +74,18 @@ struct PortfolioPage: View {
                         }
                     }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 216, maximum: 420), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
-                    ForEach(store.labels) { label in
-                        ProjectCard(label: label, profile: projects.profile(label.id), stats: projects.stats[label.id] ?? ProjectStats(),
-                                    briefing: projects.briefing.contains(label.id)) { actions.selectProject(label.id) }
-                    }
-                    if store.labels.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("No projects yet").font(BistType.title)
-                            Text("A project holds the tasks, agent sessions and notes for one part of your life.")
-                                .font(BistType.body).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
-                            KitAction("New project", symbol: "plus", action: actions.newProject)
-                        }.kitCard()
+                if store.labels.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("No projects yet").font(BistType.title)
+                        Text("A project holds the tasks, agent sessions and notes for one part of your life.")
+                            .font(BistType.body).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+                        KitAction("New project", symbol: "plus", action: actions.newProject)
+                    }.kitCard()
+                } else {
+                    let ordered = self.ordered
+                    VStack(spacing: 10) {
+                        card(ordered[0], lead: true)
+                        Mosaic { ForEach(ordered.dropFirst()) { card($0, lead: false) } }
                     }
                 }
                 if !unfiled.isEmpty && !store.labels.isEmpty {
@@ -77,6 +103,9 @@ struct PortfolioPage: View {
                 if let error = projects.error { Text(error).font(BistType.small).foregroundColor(danger).fixedSize(horizontal: false, vertical: true) }
             }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 24).background(OverlayScrollStyle())
         }.scrollIndicators(.never)
+            // Coming back from a project lands on its card, not at the top.
+            .onAppear { if let last = stage.lastProject { scroll.scrollTo(last) } }
+        }
     }
     private var summary: String {
         let all = projects.overall
@@ -108,40 +137,62 @@ private struct ProjectCard: View {
     let profile: ProjectProfile
     let stats: ProjectStats
     let briefing: Bool
+    var lead = false
+    var nextStep: String? = nil
     let open: () -> Void
     @State private var hovered = false
     @Environment(\.bistReduced) private var reduced
 
+    private var tint: Color { label.color.tint }
+    private var symbol: String { ProjectProfile.symbol(profile.symbol, for: label.name) }
     private var text: String {
         if let brief = profile.brief { return brief.summary }
         if !profile.goal.isEmpty { return profile.goal }
         return stats.open + stats.sessions == 0 ? "Nothing here yet." : "\(stats.open) open tasks and \(stats.sessions) recent sessions."
     }
     var body: some View {
-        BistButton(focusRadius: 13, action: open) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    ProjectGlyph(symbol: ProjectProfile.symbol(profile.symbol, for: label.name), tint: label.color.tint, size: 34, progress: stats.progress)
-                    Text(label.name).font(BistType.title).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+        BistButton(focusRadius: 14, action: open) {
+            VStack(alignment: .leading, spacing: lead ? 14 : 10) {
+                HStack(spacing: lead ? 14 : 10) {
+                    ProjectGlyph(symbol: symbol, tint: tint, size: lead ? 52 : 34, progress: stats.progress)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(label.name).font(lead ? BistType.display : BistType.title).lineLimit(1).truncationMode(.tail)
+                        Text(footer).font(BistType.small).foregroundColor(muted).monospacedDigit().lineLimit(1)
+                    }.layoutPriority(1)
                     Spacer(minLength: 4)
-                    if briefing { ProgressView().controlSize(.mini) } else { ViewThatFits(in: .horizontal) { HealthPill(health: stats.health); HealthPill(health: stats.health, compact: true) } }
+                    if briefing { ProgressView().controlSize(.mini) }
+                    else if lead { HealthPill(health: stats.health) }
+                    else if stats.health == .needsYou || stats.health == .blocked { HealthPill(health: stats.health, compact: true) }
                 }
-                Text(text).font(BistType.label).fontWeight(.regular).foregroundColor(ink.opacity(0.82)).lineLimit(3)
-                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading).multilineTextAlignment(.leading)
+                Text(text).font(lead ? BistType.body : BistType.label).fontWeight(.regular).lineSpacing(lead ? 3 : 1)
+                    .foregroundColor(ink.opacity(0.86)).lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .topLeading).multilineTextAlignment(.leading)
+                if lead, let nextStep {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.turn.down.right").font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
+                        Text(nextStep).font(BistType.body).fontWeight(.semibold).lineLimit(1)
+                    }.accessibilityHidden(true)
+                }
+                if !lead { Spacer(minLength: 0) }
                 HStack(alignment: .bottom) {
-                    Text(footer).font(BistType.small).foregroundColor(muted).monospacedDigit()
-                    Spacer()
-                    RhythmBars(values: stats.rhythm, tint: label.color.tint, height: 18)
+                    if lead { RhythmBars(values: stats.rhythm, tint: tint, height: 22) }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) {
+                        Text("Open").font(BistType.label).opacity(hovered ? 1 : 0).offset(x: hovered || reduced ? 0 : 6)
+                        Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).offset(x: hovered && !reduced ? 2 : 0)
+                    }.foregroundColor(hovered ? ink : muted)
                 }
-            }.kitCard(hovered: hovered)
+            }.padding(lead ? 18 : 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .projectSurface(label.color.wash, symbol: symbol, strong: lead, mark: lead ? 150 : 88)
         }
         .buttonStyle(KitPress(scale: 0.985)).onHover { hovered = $0 }
         .animation(BistMotion.quick(reduced), value: hovered)
-        .accessibilityLabel("\(label.name), \(stats.health.title), \(stats.open) open. \(text)")
+        .accessibilityLabel("\(label.name), \(stats.health.title), \(stats.open) open. \(text)\(nextStep.map { " Next, \($0)." } ?? "")")
     }
     private var footer: String {
         guard let progress = stats.progress else { return "\(stats.open) open" }
-        return "\(Int((progress * 100).rounded()))% · \(stats.open) open"
+        return "\(Int((progress * 100).rounded()))% done, \(stats.open) open"
     }
 }
 
@@ -211,11 +262,26 @@ private struct ProjectSessionRow: View {
 
 // MARK: One project
 
+private struct SectionTops: PreferenceKey {
+    static let defaultValue: [ProjectPage.Section: CGFloat] = [:]
+    static func reduce(value: inout [ProjectPage.Section: CGFloat], nextValue: () -> [ProjectPage.Section: CGFloat]) { value.merge(nextValue()) { $1 } }
+}
+
 struct ProjectPage: View {
+    /// Shared with the card this page grows out of, so the two line up exactly.
+    static let glyph: CGFloat = 56, inset: CGFloat = 20, top: CGFloat = 8
+    enum Section: Int, CaseIterable {
+        case brief, tasks, milestones, sessions, note
+        var title: String { ["Status", "Next up", "Milestones", "Sessions", "Note"][rawValue] }
+    }
     let label: TaskLabel
     @ObservedObject var store: AppStore
     @ObservedObject var projects: ProjectStore
+    let stage: PageStage
     let actions: ProjectActions
+    @State private var section = Section.brief
+    @State private var pinned = false
+    @State private var jumped = Date.distantPast
     @State private var goal = ""
     @State private var milestone = ""
     @State private var showSignals = false
@@ -238,16 +304,22 @@ struct ProjectPage: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
-                briefSection
-                nextSection
-                milestoneSection
-                if !sessions.isEmpty { sessionSection }
-                noteSection
-            }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 24).background(OverlayScrollStyle())
-        }.scrollIndicators(.never)
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    briefSection.modifier(anchor(.brief))
+                    nextSection.modifier(anchor(.tasks))
+                    milestoneSection.modifier(anchor(.milestones))
+                    if !sessions.isEmpty { sessionSection.modifier(anchor(.sessions)) }
+                    noteSection.modifier(anchor(.note))
+                    if let next { nextProject(next) }
+                }.padding(.horizontal, Self.inset).padding(.top, Self.top).padding(.bottom, 24).background(OverlayScrollStyle())
+            }.scrollIndicators(.never).coordinateSpace(name: "projectScroll")
+                .onPreferenceChange(SectionTops.self, perform: track)
+                .overlay(alignment: .top) { if pinned { sectionBar(scroll).transition(barTransition) } }
+                .animation(BistMotion.quick(reduced), value: pinned)
+        }
         .onAppear { goal = profile.goal }
         .onChange(of: goal) {
             let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -257,13 +329,72 @@ struct ProjectPage: View {
         .onDisappear { saveGoal(); projects.flush() }
     }
 
+    // MARK: Finding your way
+
+    private func anchor(_ section: Section) -> SectionAnchor { SectionAnchor(section: section) }
+    private var barTransition: AnyTransition { reduced ? .opacity : .offset(y: -10).combined(with: .opacity) }
+    private func track(_ tops: [Section: CGFloat]) {
+        let past = (tops[.brief] ?? 100) < 44
+        if past != pinned { pinned = past }
+        // A click has already said where it is going.
+        guard Date().timeIntervalSince(jumped) > 0.7 else { return }
+        let current = Section.allCases.last { (tops[$0] ?? .infinity) < 110 } ?? .brief
+        if current != section { section = current }
+    }
+    /// Takes over once the name has scrolled away, and says which part you are in.
+    private func sectionBar(_ scroll: ScrollViewProxy) -> some View {
+        HStack(spacing: 8) {
+            BistButton(focusRadius: 8) { jump(to: .brief, scroll, top: true) } label: {
+                HStack(spacing: 8) {
+                    ProjectGlyph(symbol: projects.symbol(label), tint: tint, size: 24, progress: stats.progress)
+                    Text(label.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                }.frame(height: 32).contentShape(Rectangle())
+            }.buttonStyle(KitPress()).accessibilityLabel("Back to the top of \(label.name)")
+            Spacer(minLength: 4)
+            ViewThatFits(in: .horizontal) {
+                KitTabs(items: Section.allCases.filter { $0 != .sessions || !sessions.isEmpty }.map { .init(id: $0, title: $0.title) },
+                        selection: section, fontSize: 11, spacing: 7) { jump(to: $0, scroll) }.fixedSize()
+                Text(section.title).font(BistType.small).foregroundColor(muted)
+            }
+        }.padding(.leading, 14).padding(.trailing, 12).frame(height: 42)
+            .background { ZStack { ivory.opacity(0.97); label.color.wash.opacity(0.13) } }
+            .overlay(alignment: .bottom) { Rectangle().fill(tint.opacity(0.22)).frame(height: 0.75) }
+    }
+    private func jump(to target: Section, _ scroll: ScrollViewProxy, top: Bool = false) {
+        section = target; jumped = Date()
+        withAnimation(reduced ? nil : .timingCurve(0.3, 0.9, 0.3, 1, duration: 0.42)) {
+            if top { scroll.scrollTo("top", anchor: .top) } else { scroll.scrollTo(target, anchor: UnitPoint(x: 0, y: 0.1)) }
+        }
+    }
+    private var next: TaskLabel? {
+        guard store.labels.count > 1, let index = store.labels.firstIndex(where: { $0.id == label.id }) else { return nil }
+        return store.labels[(index + 1) % store.labels.count]
+    }
+    /// The page ends in the next one, so you can read straight through your projects.
+    private func nextProject(_ next: TaskLabel) -> some View {
+        let stats = projects.stats[next.id] ?? ProjectStats()
+        return BistButton(focusRadius: 14) { actions.selectProject(next.id, stage.footer) } label: {
+            HStack(spacing: 10) {
+                ProjectGlyph(symbol: projects.symbol(next), tint: next.color.tint, size: 34, progress: stats.progress)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(next.name).font(BistType.title).lineLimit(1)
+                    Text("Next project, \(stats.open) open").font(BistType.small).foregroundColor(muted).monospacedDigit()
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.right").font(.system(size: 12, weight: .bold)).foregroundColor(next.color.tint)
+            }.padding(14).projectSurface(next.color.wash, symbol: projects.symbol(next), mark: 70)
+        }.buttonStyle(KitPress(scale: 0.985)).padding(.top, 8)
+            .projectSpot(glyph: 34, inset: 14) { stage.footer = $0 }
+            .accessibilityLabel("Next project, \(next.name), \(stats.open) open")
+    }
+
     private var header: some View {
         HStack(alignment: .top, spacing: 14) {
-            ProjectGlyph(symbol: projects.symbol(label), tint: tint, size: 52, progress: stats.progress)
+            ProjectGlyph(symbol: projects.symbol(label), tint: tint, size: Self.glyph, progress: stats.progress)
                 .help(progressText)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(label.name).font(BistType.display).lineLimit(1).layoutPriority(1).accessibilityAddTraits(.isHeader)
+                    Text(label.name).font(BistType.hero).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1).accessibilityAddTraits(.isHeader)
                     ViewThatFits(in: .horizontal) { HealthPill(health: stats.health); HealthPill(health: stats.health, compact: true) }
                 }
                 TextField("What does done look like?", text: $goal, axis: .vertical).textFieldStyle(.plain)
@@ -271,14 +402,23 @@ struct ProjectPage: View {
                     .bistTextEntry(focused: $goalFocused).onSubmit { saveGoal(); goalFocused = false }
                     .onChange(of: goalFocused) { if !goalFocused { saveGoal() } }
                     .accessibilityLabel("Goal for \(label.name)")
-                HStack(alignment: .bottom, spacing: 10) {
-                    Text(progressText).font(BistType.small).foregroundColor(muted).monospacedDigit()
-                    if stats.rhythm.contains(where: { $0 > 0 }) { RhythmBars(values: stats.rhythm, tint: tint, height: 14) }
-                }.padding(.top, 2)
+                Text(progressText).font(BistType.small).foregroundColor(muted).monospacedDigit()
+                if stats.rhythm.contains(where: { $0 > 0 }) { RhythmBars(values: stats.rhythm, tint: tint, height: 24).padding(.top, 6) }
             }
             Spacer(minLength: 0)
             KitIconButton(symbol: "slider.horizontal.3", label: "Edit project") { actions.editProject(label.id) }
         }
+        .background(alignment: .topTrailing) { watermark }
+        .id("top")
+    }
+    /// Drifts slower than the page, which is what makes the header feel deep.
+    private var watermark: some View {
+        ProjectSymbol(symbol: projects.symbol(label), size: 92).foregroundColor(label.color.wash).opacity(0.17)
+            .rotationEffect(.degrees(-10)).fixedSize().frame(width: 110, height: 92)
+            .visualEffect { [reduced] content, proxy in
+                content.offset(y: reduced ? 0 : -(proxy.frame(in: .named("projectScroll")).minY - 14) * 0.45)
+            }
+            .offset(x: -26, y: -2).allowsHitTesting(false).accessibilityHidden(true)
     }
     private var progressText: String {
         if !profile.milestones.isEmpty {
@@ -445,6 +585,15 @@ struct ProjectPage: View {
             KitHeading(title: "Note").frame(height: 28)
             NotePreview(text: profile.note) { actions.openTab(2) }
         }
+    }
+}
+
+private struct SectionAnchor: ViewModifier {
+    let section: ProjectPage.Section
+    func body(content: Content) -> some View {
+        content.background(GeometryReader { proxy in
+            Color.clear.preference(key: SectionTops.self, value: [section: proxy.frame(in: .named("projectScroll")).minY])
+        }).id(section)
     }
 }
 

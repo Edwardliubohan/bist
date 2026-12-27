@@ -12,6 +12,8 @@ enum BistMotion {
 }
 
 enum BistType {
+    /// Page names. The one place type is allowed to be large.
+    static let hero = Font.system(size: 28, weight: .bold)
     static let display = Font.system(size: 22, weight: .semibold)
     static let title = Font.system(size: 15, weight: .semibold)
     static let body = Font.system(size: 13)
@@ -286,20 +288,38 @@ struct ProgressRing: View {
 }
 
 /// Completions per day. Bars, because a day with none should read as none.
+/// Run the pointer along them to read a day.
 struct RhythmBars: View {
     let values: [Int]
     let tint: Color
     var height: CGFloat = 22
+    @State private var day: Int?
+    @Environment(\.bistReduced) private var reduced
+    private let bar: CGFloat = 5, gap: CGFloat = 3
     var body: some View {
         let peak = max(values.max() ?? 0, 3)
-        HStack(alignment: .bottom, spacing: 2) {
-            ForEach(Array(values.enumerated()), id: \.offset) { _, value in
-                Capsule().fill(value == 0 ? ink.opacity(0.10) : tint)
-                    .frame(width: 3.5, height: value == 0 ? 3 : max(5, height * CGFloat(value) / CGFloat(peak)))
-            }
-        }.frame(height: height, alignment: .bottom)
-            .accessibilityElement().accessibilityLabel("\(values.reduce(0, +)) finished in the last 14 days")
-            .help("Finished per day, last 14 days")
+        HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: .bottom, spacing: gap) {
+                ForEach(Array(values.enumerated()), id: \.offset) { index, value in
+                    Capsule().fill(value == 0 ? ink.opacity(day == index ? 0.35 : 0.13) : tint.opacity(day == nil || day == index ? 1 : 0.45))
+                        .frame(width: bar, height: (value == 0 ? 4 : max(7, height * CGFloat(value) / CGFloat(peak))) + (day == index ? 3 : 0))
+                }
+            }.frame(height: height + 3, alignment: .bottom).contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let point) = phase { set(min(values.count - 1, max(0, Int(point.x / (bar + gap))))) } else { set(nil) }
+                }
+            Text(caption).font(BistType.small).monospacedDigit().foregroundColor(muted).lineLimit(1).fixedSize()
+        }
+        .animation(BistMotion.quick(reduced), value: day)
+        .accessibilityElement().accessibilityLabel("\(values.reduce(0, +)) finished in the last 14 days")
+    }
+    private func set(_ index: Int?) { if day != index { day = index } }
+    private var caption: String {
+        guard let day, values.indices.contains(day) else { return "\(values.reduce(0, +)) done in 14 days" }
+        let ago = values.count - 1 - day
+        let name = ago == 0 ? "Today" : ago == 1 ? "Yesterday"
+            : (Calendar.current.date(byAdding: .day, value: -ago, to: Date()) ?? Date()).formatted(.dateTime.weekday(.abbreviated).day())
+        return "\(name), \(values[day]) done"
     }
 }
 

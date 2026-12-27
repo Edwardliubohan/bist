@@ -60,9 +60,12 @@ final class PanelState: ObservableObject {
     @Published var showLearn = false
     /// Nil shows everything. The choice survives a relaunch.
     @Published private(set) var selectedProject: UUID?
-    func selectProject(_ id: UUID?) {
+    let stage = PageStage()
+    /// Pass the clicked card's place and the page grows out of it.
+    func selectProject(_ id: UUID?, from spot: PageStage.Spot? = nil) {
         closePages()
         guard selectedProject != id else { return }
+        stage.willSelect(id, from: selectedProject, tab: selectedTab, spot: spot)
         selectedProject = id
         preferences.set(id?.uuidString, forKey: "selectedProject")
     }
@@ -122,6 +125,7 @@ final class PanelState: ObservableObject {
     var syncSurfaceAppearance: ((Double, Bool) -> Void)?
     func selectTab(_ index: Int) {
         closePages()
+        stage.willSelectTab(index, from: selectedTab)
         selectedTab = index
     }
     /// Pages that sit on top of the current tab.
@@ -887,7 +891,8 @@ struct BistView: View {
         .onReceive(localSessions.$scan) { _ in
             DispatchQueue.main.async { projects.updateSessions(localSessions.inboxSessions) }
         }
-        .onChange(of: store.labels.map(\.id)) { _, ids in
+        .onChange(of: store.labels.map(\.id), initial: true) { _, ids in
+            state.stage.order = ids
             if let id = state.selectedProject, !ids.contains(id) { state.selectProject(nil) }
         }
         .onChange(of: store.tasks) { _, tasks in
@@ -969,25 +974,47 @@ struct BistView: View {
             } else if state.showInbox {
                 InboxView(store: store, directory: directory) { state.showInbox = false }.transition(.opacity)
             } else {
+                // The outer stack steps back when something opens on top. The
+                // inner one is a project's page, and has its own way in and out.
                 ZStack {
-                    if state.selectedTab == 0 {
-                        taskContent.transition(reduceMotion || state.reduced ? .opacity : .asymmetric(insertion: .offset(x: -12).combined(with: .opacity), removal: .offset(x: -12).combined(with: .opacity)))
-                    } else if state.selectedTab == 1 {
-                        sessionContent.transition(reduceMotion || state.reduced ? .opacity : .asymmetric(insertion: .offset(x: 12).combined(with: .opacity), removal: .offset(x: 12).combined(with: .opacity)))
-                    } else if state.selectedTab == PanelTab.overview {
-                        overview.transition(.opacity)
-                    } else if let scope {
-                        ProjectNotePane(label: scope, projects: projects).id(scope.id).transition(editorTransition)
-                    } else {
-                        NotePane(note: note).transition(editorTransition)
+                    ZStack {
+                        if state.selectedTab == 0 {
+                            taskContent.transition(tabTransition)
+                        } else if state.selectedTab == 1 {
+                            sessionContent.transition(tabTransition)
+                        } else if state.selectedTab == PanelTab.overview {
+                            overview.transition(tabTransition)
+                        } else if let scope {
+                            ProjectNotePane(label: scope, projects: projects).id(scope.id).transition(tabTransition)
+                        } else {
+                            NotePane(note: note).transition(tabTransition)
+                        }
                     }
-                }.id(state.selectedProject).transition(reduceMotion || state.reduced ? .opacity : .offset(x: -18).combined(with: .opacity))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .id(state.selectedProject)
+                    .transition(.page(state.selectedProject, tint: scope?.color.wash ?? .clear, stage: state.stage, reduced: reduceMotion || state.reduced))
+                    .zIndex(state.selectedProject == nil ? 0 : 1)
+                }.transition(reduceMotion || state.reduced ? .opacity : .offset(x: -20).combined(with: .opacity))
             }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .coordinateSpace(name: PageStage.space)
             .clipped()
             .animation(navigationMotion, value: navigationID)
         }
+        .background(alignment: .top) { atmosphere }
+    }
+    /// The room takes on the project's color, so you know where you are before reading.
+    private var atmosphere: some View {
+        LinearGradient(colors: [(scope?.color.wash ?? accent).opacity(scope == nil ? 0.05 : 0.22), .clear], startPoint: .top, endPoint: .bottom)
+            .frame(height: 260).allowsHitTesting(false).accessibilityHidden(true)
+            .animation(reduceMotion || state.reduced ? nil : .easeOut(duration: 0.45), value: state.selectedProject)
+    }
+    private var tabTransition: AnyTransition { .tab(state.stage, reduced: reduceMotion || state.reduced) }
+    /// Something opened on top of the page, rather than a move to another one.
+    private var layered: Bool {
+        state.showLearn || state.projectForm != nil || state.showSettings || state.detailID != nil
+            || state.showAgentResults || state.showInbox || state.showSessionForm
     }
     private var navigationID: String {
         if state.showLearn { return "learn" }
@@ -1000,10 +1027,10 @@ struct BistView: View {
         return "tab-\(state.selectedTab)-\(state.selectedProject?.uuidString ?? "")"
     }
     private var navigationMotion: Animation? {
-        reduceMotion || state.reduced || state.keyboardNavigation ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.20)
+        reduceMotion || state.reduced || state.keyboardNavigation ? nil : layered ? PageStage.quick : state.stage.motion
     }
     private var editorTransition: AnyTransition {
-        reduceMotion || state.reduced ? .opacity : .offset(x: 12).combined(with: .opacity)
+        reduceMotion || state.reduced ? .opacity : .offset(x: 36).combined(with: .opacity)
     }
     var header: some View {
         HStack(spacing: 8) {
@@ -1023,12 +1050,12 @@ struct BistView: View {
             .init(id: 1, title: "Sessions", help: "Sessions · ⌘2"),
             .init(id: 2, title: "Note", help: "Note · ⌘3")
         ], selection: state.showSettings || state.showLearn || state.projectForm != nil ? -1 : state.selectedTab, fontSize: compactRail ? 12 : 13, spacing: compactRail ? 6 : 10) { index in
-            withAnimation(navigationMotion) { state.selectTab(index) }
+            state.selectTab(index)
         }
     }
     @ViewBuilder var overview: some View {
-        if let scope { ProjectPage(label: scope, store: store, projects: projects, actions: projectActions) }
-        else { PortfolioPage(store: store, projects: projects, actions: projectActions) }
+        if let scope { ProjectPage(label: scope, store: store, projects: projects, stage: state.stage, actions: projectActions) }
+        else { PortfolioPage(store: store, projects: projects, stage: state.stage, actions: projectActions) }
     }
     private var projectActions: ProjectActions {
         ProjectActions(
@@ -1038,7 +1065,7 @@ struct BistView: View {
                 state.selectTab(1)
                 DispatchQueue.main.async { sessionBrowser.selectedID = session.id }
             },
-            openTab: { state.selectTab($0) }, selectProject: { state.selectProject($0) },
+            openTab: { state.selectTab($0) }, selectProject: { state.selectProject($0, from: $1) },
             newProject: { state.projectForm = .new }, editProject: { state.projectForm = .edit($0) },
             learn: { state.showLearn = true }, addTask: { state.selectTab(0); state.focusAddToken += 1 })
     }
