@@ -28,6 +28,7 @@ bist sits in the screen corner across all Spaces and reads local agent state (T3
 ## Capabilities and Constraints
 
 - Projects (a tag plus goal, note, milestones and brief) in a left rail on every screen. New work files itself, and a manual choice always wins.
+- Navigation is spatial. A project opens out of its card and closes back into it, tabs and the rail move the way you went, and the panel takes on the open project's color. Reduce Motion and keyboard navigation skip the movement.
 - Tasks with Me and Agent columns, nesting, labels, Short term / Longer term, Past tasks, Undo.
 - Sessions collections are Inbox (Needs you, Running, Updates), Archive, Local history, Saved links (Links). Bobot jobs with questions and results.
 - bist only has each thread's latest response excerpt, not full history.

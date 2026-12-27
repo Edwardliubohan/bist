@@ -272,7 +272,10 @@ struct ProjectPage: View {
     static let glyph: CGFloat = 56, inset: CGFloat = 20, top: CGFloat = 8
     enum Section: Int, CaseIterable {
         case brief, tasks, milestones, sessions, note
-        var title: String { ["Status", "Next up", "Milestones", "Sessions", "Note"][rawValue] }
+        /// The foot of the page, tracked but never shown as a section.
+        case end
+        static let shown = allCases.dropLast()
+        var title: String { ["Status", "Next up", "Milestones", "Sessions", "Note", ""][rawValue] }
     }
     let label: TaskLabel
     @ObservedObject var store: AppStore
@@ -281,7 +284,8 @@ struct ProjectPage: View {
     let actions: ProjectActions
     @State private var section = Section.brief
     @State private var pinned = false
-    @State private var jumped = Date.distantPast
+    @State private var reading = ReadingPosition()
+    @EnvironmentObject private var focusContext: BistFocusContext
     @State private var goal = ""
     @State private var milestone = ""
     @State private var showSignals = false
@@ -314,8 +318,12 @@ struct ProjectPage: View {
                     if !sessions.isEmpty { sessionSection.modifier(anchor(.sessions)) }
                     noteSection.modifier(anchor(.note))
                     if let next { nextProject(next) }
+                    Color.clear.frame(height: 0).modifier(anchor(.end))
                 }.padding(.horizontal, Self.inset).padding(.top, Self.top).padding(.bottom, 24).background(OverlayScrollStyle())
             }.scrollIndicators(.never).coordinateSpace(name: "projectScroll")
+                .background(GeometryReader { proxy in
+                    Color.clear.onAppear { reading.height = proxy.size.height }.onChange(of: proxy.size.height) { reading.height = proxy.size.height }
+                })
                 .onPreferenceChange(SectionTops.self, perform: track)
                 .overlay(alignment: .top) { if pinned { sectionBar(scroll).transition(barTransition) } }
                 .animation(BistMotion.quick(reduced), value: pinned)
@@ -336,9 +344,13 @@ struct ProjectPage: View {
     private func track(_ tops: [Section: CGFloat]) {
         let past = (tops[.brief] ?? 100) < 44
         if past != pinned { pinned = past }
+        reading.tops = tops
         // A click has already said where it is going.
-        guard Date().timeIntervalSince(jumped) > 0.7 else { return }
-        let current = Section.allCases.last { (tops[$0] ?? .infinity) < 110 } ?? .brief
+        if !reading.jumping { markCurrent() }
+    }
+    private func markCurrent() {
+        let tops = reading.tops
+        let current = Section.shown.last { (tops[$0] ?? .infinity) < 110 } ?? .brief
         if current != section { section = current }
     }
     /// Takes over once the name has scrolled away, and says which part you are in.
@@ -352,7 +364,7 @@ struct ProjectPage: View {
             }.buttonStyle(KitPress()).accessibilityLabel("Back to the top of \(label.name)")
             Spacer(minLength: 4)
             ViewThatFits(in: .horizontal) {
-                KitTabs(items: Section.allCases.filter { $0 != .sessions || !sessions.isEmpty }.map { .init(id: $0, title: $0.title) },
+                KitTabs(items: Section.shown.filter { $0 != .sessions || !sessions.isEmpty }.map { .init(id: $0, title: $0.title) },
                         selection: section, fontSize: 11, spacing: 7) { jump(to: $0, scroll) }.fixedSize()
                 Text(section.title).font(BistType.small).foregroundColor(muted)
             }
@@ -361,9 +373,20 @@ struct ProjectPage: View {
             .overlay(alignment: .bottom) { Rectangle().fill(tint.opacity(0.22)).frame(height: 0.75) }
     }
     private func jump(to target: Section, _ scroll: ScrollViewProxy, top: Bool = false) {
-        section = target; jumped = Date()
-        withAnimation(reduced ? nil : .timingCurve(0.3, 0.9, 0.3, 1, duration: 0.42)) {
-            if top { scroll.scrollTo("top", anchor: .top) } else { scroll.scrollTo(target, anchor: UnitPoint(x: 0, y: 0.1)) }
+        section = target
+        reading.jump += 1
+        let jump = reading.jump
+        reading.jumping = true
+        withAnimation(reduced || focusContext.keyboardNavigation ? nil : .timingCurve(0.3, 0.9, 0.3, 1, duration: 0.42)) {
+            if top { scroll.scrollTo("top", anchor: .top) } else { scroll.scrollTo(target, anchor: .top) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard jump == reading.jump else { return }
+            reading.jumping = false
+            // The last sections cannot reach the top, so the foot of the page
+            // counts as arriving. Anywhere else, you scrolled away yourself.
+            let landed = abs((reading.tops[target] ?? .infinity) - 52) < 12
+            if !landed && (reading.tops[.end] ?? 0) > reading.height { markCurrent() }
         }
     }
     private var next: TaskLabel? {
@@ -588,12 +611,22 @@ struct ProjectPage: View {
     }
 }
 
+/// Plain storage, so following the scroll redraws nothing.
+private final class ReadingPosition {
+    var tops: [ProjectPage.Section: CGFloat] = [:]
+    var height: CGFloat = 0
+    var jumping = false
+    var jump = 0
+}
+
 private struct SectionAnchor: ViewModifier {
     let section: ProjectPage.Section
     func body(content: Content) -> some View {
         content.background(GeometryReader { proxy in
             Color.clear.preference(key: SectionTops.self, value: [section: proxy.frame(in: .named("projectScroll")).minY])
-        }).id(section)
+        })
+        // The place a jump lands, far enough above to clear the pinned bar.
+        .background { Color.clear.id(section).padding(.top, -52) }
     }
 }
 
