@@ -64,20 +64,6 @@ final class PageStage {
     static let quick = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.24)
 }
 
-extension TaskLabelColor {
-    /// The same hue with its color turned up, for covering a surface. The quiet
-    /// tint is right for a symbol and goes gray when it is spread thin.
-    var wash: Color {
-        let value = UInt32(hex.dropFirst(), radix: 16) ?? 0xAD7A38
-        let base = NSColor(srgbRed: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255, alpha: 1)
-        func tone(_ saturation: CGFloat, _ brightness: CGFloat) -> NSColor {
-            NSColor(hue: base.hueComponent, saturation: min(0.88, base.saturationComponent * saturation),
-                    brightness: max(brightness, base.brightnessComponent), alpha: 1)
-        }
-        return Color(nsColor: BistPalette.adaptive(tone(1.6, 0.80), tone(1.45, 0.86)))
-    }
-}
-
 /// Arriving text waits until leaving text is out of the way, so two pages are never read at once.
 private func presence(_ progress: CGFloat, leaving: Bool) -> CGFloat {
     min(1, max(0, leaving ? (progress - 0.55) / 0.45 : (progress - 0.25) / 0.6))
@@ -102,7 +88,6 @@ private struct PageFlight: ViewModifier, Animatable {
     var progress: CGFloat
     let leaving: Bool
     let page: UUID?
-    let tint: Color
     let stage: PageStage
     var animatableData: CGFloat { get { progress } set { progress = newValue } }
 
@@ -134,7 +119,7 @@ private struct PageFlight: ViewModifier, Animatable {
             .offset(x: x, y: y)
             .background {
                 if spot != nil {
-                    ZStack { ivory; tint.opacity(0.14) }.opacity(min(1, away * 5))
+                    ZStack { ivory; surfaceHighlight.opacity(0.48 * away) }.opacity(min(1, away * 5))
                 }
             }
             .clipShape(SheetShape(from: spot?.rect, progress: progress))
@@ -154,10 +139,10 @@ private struct TabSlide: ViewModifier, Animatable {
 }
 
 extension AnyTransition {
-    static func page(_ id: UUID?, tint: Color, stage: PageStage, reduced: Bool) -> AnyTransition {
+    static func page(_ id: UUID?, stage: PageStage, reduced: Bool) -> AnyTransition {
         if reduced { return .opacity }
         func flight(_ progress: CGFloat, _ leaving: Bool) -> PageFlight {
-            PageFlight(progress: progress, leaving: leaving, page: id, tint: tint, stage: stage)
+            PageFlight(progress: progress, leaving: leaving, page: id, stage: stage)
         }
         return .asymmetric(insertion: .modifier(active: flight(0, false), identity: flight(1, false)),
                            removal: .modifier(active: flight(0, true), identity: flight(1, true)))
@@ -169,43 +154,28 @@ extension AnyTransition {
     }
 }
 
-// MARK: Surfaces that notice the pointer
-
-/// A project's own surface. Light follows the pointer, and the large symbol
-/// leans away from it.
+/// A project's card. Neutral light follows the pointer across it.
 struct ProjectSurface: ViewModifier {
-    let tint: Color
-    let symbol: String
-    var strong = false
-    var mark: CGFloat = 92
+    var padding: CGFloat = 14
     @State private var pointer: CGPoint?
     @Environment(\.bistReduced) private var reduced
 
     func body(content: Content) -> some View {
-        content
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        content.padding(padding)
             .background {
                 GeometryReader { proxy in
-                    let size = proxy.size
-                    let at = pointer.map { UnitPoint(x: $0.x / max(1, size.width), y: $0.y / max(1, size.height)) }
-                    let lean = reduced ? .zero : at.map { CGSize(width: (0.5 - $0.x) * 14, height: (0.5 - $0.y) * 10) } ?? .zero
-                    ZStack(alignment: .bottomTrailing) {
-                        surfaceHighlight.opacity(0.5)
-                        LinearGradient(colors: [tint.opacity(strong ? 0.26 : 0.13), tint.opacity(strong ? 0.10 : 0.05)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                        RadialGradient(colors: [tint.opacity(0.26), tint.opacity(0)], center: at ?? .center, startRadius: 0, endRadius: 170)
+                    let at = pointer.map { UnitPoint(x: $0.x / max(1, proxy.size.width), y: $0.y / max(1, proxy.size.height)) }
+                    ZStack {
+                        surfaceHighlight.opacity(0.48)
+                        RadialGradient(colors: [surfaceHighlight.opacity(0.9), surfaceHighlight.opacity(0.2)],
+                                       center: at ?? .center, startRadius: 0, endRadius: 190)
                             .opacity(pointer == nil ? 0 : 1)
-                        ProjectSymbol(symbol: symbol, size: mark).foregroundColor(tint)
-                            .opacity(pointer == nil ? 0.10 : 0.17)
-                            .rotationEffect(.degrees(-10)).fixedSize()
-                            .offset(x: mark * 0.20 + lean.width, y: mark * 0.24 + lean.height)
-                    }.frame(width: size.width, height: size.height, alignment: .bottomTrailing)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .accessibilityHidden(true)
+                    }
+                }.clipShape(shape).accessibilityHidden(true)
             }
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(tint.opacity(pointer == nil ? 0.16 : 0.42), lineWidth: 0.75).allowsHitTesting(false))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(shape.strokeBorder(ink.opacity(pointer == nil ? 0.075 : 0.16), lineWidth: 0.75).allowsHitTesting(false))
+            .contentShape(shape)
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let point): withAnimation(BistMotion.quick(reduced)) { pointer = point }
@@ -243,9 +213,7 @@ struct Mosaic: Layout {
 }
 
 extension View {
-    func projectSurface(_ tint: Color, symbol: String, strong: Bool = false, mark: CGFloat = 92) -> some View {
-        modifier(ProjectSurface(tint: tint, symbol: symbol, strong: strong, mark: mark))
-    }
+    func projectSurface(padding: CGFloat = 14) -> some View { modifier(ProjectSurface(padding: padding)) }
     /// Reports this view as the place a project's page opens from.
     func projectSpot(glyph: CGFloat, inset: CGFloat, _ report: @escaping (PageStage.Spot) -> Void) -> some View {
         background(GeometryReader { proxy in

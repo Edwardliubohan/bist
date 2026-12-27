@@ -992,7 +992,7 @@ struct BistView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .id(state.selectedProject)
-                    .transition(.page(state.selectedProject, tint: scope?.color.wash ?? .clear, stage: state.stage, reduced: reduceMotion || state.reduced))
+                    .transition(.page(state.selectedProject, stage: state.stage, reduced: reduceMotion || state.reduced))
                     .zIndex(state.selectedProject == nil ? 0 : 1)
                 }.transition(reduceMotion || state.reduced ? .opacity : .offset(x: -20).combined(with: .opacity))
             }
@@ -1002,13 +1002,6 @@ struct BistView: View {
             .clipped()
             .animation(navigationMotion, value: navigationID)
         }
-        .background(alignment: .top) { atmosphere }
-    }
-    /// The room takes on the project's color, so you know where you are before reading.
-    private var atmosphere: some View {
-        LinearGradient(colors: [(scope?.color.wash ?? accent).opacity(scope == nil ? 0.05 : 0.22), .clear], startPoint: .top, endPoint: .bottom)
-            .frame(height: 260).allowsHitTesting(false).accessibilityHidden(true)
-            .animation(reduceMotion || state.reduced || state.keyboardNavigation ? nil : .easeOut(duration: 0.45), value: state.selectedProject)
     }
     private var tabTransition: AnyTransition { .tab(state.stage, reduced: reduceMotion || state.reduced) }
     /// Something opened on top of the page, rather than a move to another one.

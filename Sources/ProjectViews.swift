@@ -182,9 +182,8 @@ private struct ProjectCard: View {
                         Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).offset(x: hovered && !reduced ? 2 : 0)
                     }.foregroundColor(hovered ? ink : muted)
                 }
-            }.padding(lead ? 18 : 14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .projectSurface(label.color.wash, symbol: symbol, strong: lead, mark: lead ? 150 : 88)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .projectSurface(padding: lead ? 18 : 14)
         }
         .buttonStyle(KitPress(scale: 0.985)).onHover { hovered = $0 }
         .animation(BistMotion.quick(reduced), value: hovered)
@@ -369,8 +368,8 @@ struct ProjectPage: View {
                 Text(section.title).font(BistType.small).foregroundColor(muted)
             }
         }.padding(.leading, 14).padding(.trailing, 12).frame(height: 42)
-            .background { ZStack { ivory.opacity(0.97); label.color.wash.opacity(0.13) } }
-            .overlay(alignment: .bottom) { Rectangle().fill(tint.opacity(0.22)).frame(height: 0.75) }
+            .background { ivory }
+            .overlay(alignment: .bottom) { Rectangle().fill(hairline).frame(height: 0.75) }
     }
     private func jump(to target: Section, _ scroll: ScrollViewProxy, top: Bool = false) {
         section = target
@@ -405,7 +404,7 @@ struct ProjectPage: View {
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "arrow.right").font(.system(size: 12, weight: .bold)).foregroundColor(next.color.tint)
-            }.padding(14).projectSurface(next.color.wash, symbol: projects.symbol(next), mark: 70)
+            }.projectSurface()
         }.buttonStyle(KitPress(scale: 0.985)).padding(.top, 8)
             .projectSpot(glyph: 34, inset: 14) { stage.footer = $0 }
             .accessibilityLabel("Next project, \(next.name), \(stats.open) open")
@@ -431,17 +430,7 @@ struct ProjectPage: View {
             Spacer(minLength: 0)
             KitIconButton(symbol: "slider.horizontal.3", label: "Edit project") { actions.editProject(label.id) }
         }
-        .background(alignment: .topTrailing) { watermark }
         .id("top")
-    }
-    /// Drifts slower than the page, which is what makes the header feel deep.
-    private var watermark: some View {
-        ProjectSymbol(symbol: projects.symbol(label), size: 92).foregroundColor(label.color.wash).opacity(0.17)
-            .rotationEffect(.degrees(-10)).fixedSize().frame(width: 110, height: 92)
-            .visualEffect { [reduced] content, proxy in
-                content.offset(y: reduced ? 0 : -(proxy.frame(in: .named("projectScroll")).minY - 14) * 0.45)
-            }
-            .offset(x: -26, y: -2).allowsHitTesting(false).accessibilityHidden(true)
     }
     private var progressText: String {
         if !profile.milestones.isEmpty {

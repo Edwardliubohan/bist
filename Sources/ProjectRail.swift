@@ -59,8 +59,7 @@ struct ProjectRail: View {
         RailRow(name: name, count: count, attention: attention, selected: state.selectedProject == id, compact: compact,
                 space: selection, glyph: glyph(),
                 select: { state.selectProject(id) },
-                drop: { taskID in projects.setTask(taskID, project: id) },
-                tint: projects.label(id)?.color.wash ?? accent)
+                drop: { taskID in projects.setTask(taskID, project: id) })
     }
 
     private var newProject: some View {
@@ -103,7 +102,6 @@ private struct RailRow<Glyph: View>: View {
     let glyph: Glyph
     let select: () -> Void
     let drop: (UUID) -> Bool
-    let tint: Color
     @State private var hovered = false
     @State private var targeted = false
     @Environment(\.bistReduced) private var reduced
@@ -133,13 +131,12 @@ private struct RailRow<Glyph: View>: View {
                 if targeted {
                     RoundedRectangle(cornerRadius: 9, style: .continuous).fill(accent.opacity(0.16))
                 } else if selected {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(surfaceHighlight.opacity(0.85))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.13)))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.18), lineWidth: 0.75))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(surfaceHighlight.opacity(0.9))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ink.opacity(0.07), lineWidth: 0.75))
                         .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
                         .matchedGeometryEffect(id: "rail", in: space)
                 } else if hovered {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.10))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(ink.opacity(0.05))
                 }
             }
             .contentShape(Rectangle())
