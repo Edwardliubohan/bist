@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 
+enum PanelTab { static let overview = 3 }
+
 final class PanelState: ObservableObject {
     @Published private(set) var corner = CornerInteraction()
     @Published var cornerHighlighted = false
@@ -54,6 +56,29 @@ final class PanelState: ObservableObject {
     @Published var showInbox = false
     @Published var showAgentResults = false
     @Published var showSettings = false
+    @Published var projectForm: ProjectFormMode?
+    @Published var showLearn = false
+    /// Nil shows everything. The choice survives a relaunch.
+    @Published private(set) var selectedProject: UUID?
+    func selectProject(_ id: UUID?) {
+        closePages()
+        guard selectedProject != id else { return }
+        selectedProject = id
+        preferences.set(id?.uuidString, forKey: "selectedProject")
+    }
+    func moveProject(_ step: Int, among ids: [UUID]) {
+        let all: [UUID?] = [nil] + ids
+        let index = all.firstIndex(of: selectedProject) ?? 0
+        selectProject(all[min(all.count - 1, max(0, index + step))])
+    }
+    /// The project rail needs room, so a panel saved at the old width opens wider once.
+    func widenForProjects() {
+        guard !preferences.bool(forKey: "widenedForProjects") else { return }
+        preferences.set(true, forKey: "widenedForProjects")
+        if preferredOpenSize.width < CornerLayout.expandedSize.width {
+            rememberOpenSize(CGSize(width: CornerLayout.expandedSize.width, height: max(preferredOpenSize.height, CornerLayout.expandedSize.height)))
+        }
+    }
     @Published var notice: String?
     private let preferences: UserDefaults
     @Published var appearanceMode: BistAppearance {
@@ -82,6 +107,7 @@ final class PanelState: ObservableObject {
            size[1] >= CornerLayout.minimumExpandedSize.height {
             preferredOpenSize = CGSize(width: size[0], height: size[1])
         }
+        selectedProject = preferences.string(forKey: "selectedProject").flatMap(UUID.init(uuidString:))
         appearanceMode = BistAppearance(rawValue: preferences.string(forKey: "panelAppearance") ?? "") ?? .system
         transparency = preferences.object(forKey: "panelTransparency")
             .map { _ in min(1, max(0, preferences.double(forKey: "panelTransparency"))) } ?? 0.5
@@ -93,8 +119,13 @@ final class PanelState: ObservableObject {
     var syncPreviewPreferences: ((Bool) -> Void)?
     var syncSurfaceAppearance: ((Double, Bool) -> Void)?
     func selectTab(_ index: Int) {
-        detailID = nil; showSessionForm = false; showInbox = false; showAgentResults = false; showSettings = false
+        closePages()
         selectedTab = index
+    }
+    /// Pages that sit on top of the current tab.
+    private func closePages() {
+        detailID = nil; showSessionForm = false; showInbox = false; showAgentResults = false; showSettings = false
+        projectForm = nil; showLearn = false
     }
     func openSettings(animated: Bool = true) {
         setExpanded(true, animated: animated)
@@ -105,12 +136,14 @@ final class PanelState: ObservableObject {
     }
     func toggle() { setExpanded(!expanded) }
     func setExpanded(_ value: Bool, animated: Bool = true) {
-        detailID = nil; showSessionForm = false; showInbox = false; showAgentResults = false; showSettings = false
+        closePages()
         cornerHighlighted = false
         expanded = value; resize?(value, animated)
     }
     func dismiss(animated: Bool = true) {
-        if showSettings { showSettings = false }
+        if showLearn { showLearn = false }
+        else if projectForm != nil { projectForm = nil }
+        else if showSettings { showSettings = false }
         else if detailID != nil { detailID = nil }
         else if showSessionForm { showSessionForm = false }
         else if showInbox { showInbox = false }
@@ -222,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let state: PanelState
     init(state: PanelState = PanelState()) { self.state = state; super.init() }
     var store: AppStore!
+    var projects: ProjectStore?
     var preview: PreviewPanelController!
     var monitor: Any?
     var screenObserver: NSObjectProtocol?
@@ -370,6 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var noteIsInteractive: Bool {
         state.expanded && !state.isTransitioning && state.selectedTab == 2 && state.detailID == nil &&
         !state.showSettings && !state.showInbox && !state.showAgentResults && !state.showSessionForm &&
+        state.projectForm == nil && !state.showLearn &&
         !state.focusContext.hasPresentedPicker && panel.isVisible && panel.attachedSheet == nil
     }
 
@@ -439,6 +474,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
            values.count == 2, values.allSatisfy({ $0.isFinite }) {
             compactOrigin = CGPoint(x: values[0], y: values[1])
         }
+        let projects = ProjectStore(store: store, directory: directory)
+        self.projects = projects
         preview = PreviewPanelController(store: store)
         state.hoverChanged = { [weak self] inside in self?.preview.cornerHoverChanged(inside) }
         state.syncPreviewPreferences = { [weak self] motion in
@@ -455,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isMovable = false; panel.animationBehavior = .none
         panel.acceptsMouseMovedEvents = true
-        let host = GlassHostingView(rootView: BistView(store: store, state: state, directory: directory))
+        let host = GlassHostingView(rootView: BistView(store: store, state: state, directory: directory, projects: projects))
         // AppKit owns the fixed corner geometry; child scroll content must not resize the window.
         host.sizingOptions = []
         host.wantsLayer = true; host.layer?.backgroundColor = NSColor.clear.cgColor
@@ -465,7 +502,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         state.resize = { [weak self] expanded, animated in self?.position(expanded, animated: animated) }
         state.expanded = args.contains("--expanded") || args.contains("--demo") || args.contains("--sessions")
-        if args.contains("--sessions") { state.selectedTab = 1 }
+        state.selectedTab = args.contains("--sessions") ? 1 : PanelTab.overview
+        state.widenForProjects()
         QASnapshot.start { [weak self] in self?.panel }
         position(state.expanded)
         panel.orderFrontRegardless()
@@ -491,6 +529,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
     }
+
+    func applicationWillTerminate(_ notification: Notification) { projects?.flush() }
 
     func installEventMonitor() {
         guard monitor == nil else { return }
@@ -538,6 +578,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if !preview.handleEscape() { state.dismiss(animated: false) }
             return nil
         }
+        if state.expanded, event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.command, .control],
+           event.keyCode == 125 || event.keyCode == 126 {
+            state.moveProject(event.keyCode == 125 ? 1 : -1, among: store.labels.map(\.id))
+            return nil
+        }
         if event.modifierFlags.contains(.command) {
             switch event.charactersIgnoringModifiers {
             case ",": state.openSettings(animated: false); return nil
@@ -550,6 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     editor.paste(nil)
                     return nil
                 }
+            case "0": state.selectTab(PanelTab.overview); state.setExpanded(true, animated: false); return nil
             case "1": state.selectTab(0); state.setExpanded(true, animated: false); return nil
             case "2": state.selectTab(1); state.setExpanded(true, animated: false); return nil
             case "3": state.selectTab(2); state.setExpanded(true, animated: false); return nil
@@ -736,13 +782,15 @@ struct BistView: View {
     @StateObject private var note: NoteStore
     @StateObject private var sync: BistSyncCoordinator
     @StateObject private var bobot: BobotStore
+    @StateObject private var projects: ProjectStore
     @State private var questionJob: BobotJob?
     @State private var shownQuestions = Set<String>()
-    init(store: AppStore, state: PanelState, directory: URL) {
+    init(store: AppStore, state: PanelState, directory: URL, projects: ProjectStore? = nil) {
         self.store = store
         self.state = state
         self.directory = directory
         _sessionBrowser = StateObject(wrappedValue: SessionBrowserState(directory: directory, prepareForWrite: store.prepareForAuxiliaryWrite))
+        _projects = StateObject(wrappedValue: projects ?? ProjectStore(store: store, directory: directory))
         _bobot = StateObject(wrappedValue: BobotStore(directory: directory, prepare: store.prepareForAuxiliaryWrite))
         let noteStore = NoteStore(directory: directory, prepareForWrite: store.prepareForAuxiliaryWrite)
         _note = StateObject(wrappedValue: noteStore)
@@ -804,6 +852,21 @@ struct BistView: View {
         .onChange(of: state.expanded) { _, expanded in
             if expanded { Task { await sync.refresh() } }
         }
+        .task(id: state.expanded) {
+            guard state.expanded else { return }
+            projects.refreshStaleBriefs()
+            // Sessions refreshes itself every few seconds while it is on screen.
+            while !Task.isCancelled {
+                if state.selectedTab != 1 { await localSessions.refresh() }
+                do { try await Task.sleep(for: .seconds(15)) } catch { break }
+            }
+        }
+        .onReceive(localSessions.$scan) { _ in
+            DispatchQueue.main.async { projects.updateSessions(localSessions.inboxSessions) }
+        }
+        .onChange(of: store.labels.map(\.id)) { _, ids in
+            if let id = state.selectedProject, !ids.contains(id) { state.selectProject(nil) }
+        }
         .onChange(of: store.tasks) { _, tasks in
             checklistViewState.creation.reconcileParent(tasks: tasks)
             let retained = Set(tasks.map(\.id))
@@ -844,18 +907,32 @@ struct BistView: View {
         .accessibilityHint(state.expanded ? "Click to collapse to the corner control." : "Click to open Tasks, Sessions, and Note. Drag to move bist. Hover briefly to preview outstanding tasks.")
         .animation(reduceMotion || state.reduced ? nil : .easeOut(duration: 0.16), value: state.cornerHighlighted)
     }
+    private var compactRail: Bool { ProjectRail.isCompact(panelWidth: state.openSize.width) }
+    private var scope: TaskLabel? { projects.label(state.selectedProject) }
     var expanded: some View {
+        HStack(spacing: 0) {
+            ProjectRail(store: store, projects: projects, state: state, compact: compactRail)
+            page
+        }
+    }
+    var page: some View {
         VStack(spacing: 0) {
             header
             ZStack {
-            if state.showSettings {
-                BistSettingsView(store: store, state: state, sync: sync,
+            if state.showLearn {
+                LearnProjectsPage(projects: projects) { state.showLearn = false }.transition(editorTransition).zIndex(3)
+            } else if let mode = state.projectForm {
+                ProjectForm(mode: mode, store: store, projects: projects, close: { state.projectForm = nil },
+                            created: { id in state.selectProject(id); state.selectedTab = PanelTab.overview })
+                    .id(mode).transition(editorTransition).zIndex(3)
+            } else if state.showSettings {
+                BistSettingsView(store: store, state: state, sync: sync, projects: projects, learn: { state.showLearn = true },
                     close: { state.showSettings = false },
                     reviewUpdates: { state.showSettings = false; state.showInbox = true },
                     reviewResults: { state.showSettings = false; state.showAgentResults = true })
                     .transition(editorTransition).zIndex(2)
             } else if let id = state.detailID, let task = store.tasks.first(where: { $0.id == id }) {
-                TaskInspector(taskID: task.id, store: store, close: { state.detailID = nil }, reviewAgentResults: {
+                TaskInspector(taskID: task.id, store: store, projects: projects, close: { state.detailID = nil }, reviewAgentResults: {
                     state.detailID = nil; state.showAgentResults = true
                 }, drafts: inspectorDrafts)
                     .id(id).transition(editorTransition).zIndex(1)
@@ -874,10 +951,14 @@ struct BistView: View {
                         taskContent.transition(reduceMotion || state.reduced ? .opacity : .asymmetric(insertion: .offset(x: -12).combined(with: .opacity), removal: .offset(x: -12).combined(with: .opacity)))
                     } else if state.selectedTab == 1 {
                         sessionContent.transition(reduceMotion || state.reduced ? .opacity : .asymmetric(insertion: .offset(x: 12).combined(with: .opacity), removal: .offset(x: 12).combined(with: .opacity)))
+                    } else if state.selectedTab == PanelTab.overview {
+                        overview.transition(.opacity)
+                    } else if let scope {
+                        ProjectNotePane(label: scope, projects: projects).id(scope.id).transition(editorTransition)
                     } else {
                         NotePane(note: note).transition(editorTransition)
                     }
-                }.transition(reduceMotion || state.reduced ? .opacity : .offset(x: -18).combined(with: .opacity))
+                }.id(state.selectedProject).transition(reduceMotion || state.reduced ? .opacity : .offset(x: -18).combined(with: .opacity))
             }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -886,12 +967,14 @@ struct BistView: View {
         }
     }
     private var navigationID: String {
+        if state.showLearn { return "learn" }
+        if let mode = state.projectForm { return "project-form-\(mode)" }
         if state.showSettings { return "settings" }
         if let id = state.detailID { return id.uuidString }
         if state.showAgentResults { return "results" }
         if state.showInbox { return "inbox" }
         if state.showSessionForm { return "session-form" }
-        return "tab-\(state.selectedTab)"
+        return "tab-\(state.selectedTab)-\(state.selectedProject?.uuidString ?? "")"
     }
     private var navigationMotion: Animation? {
         reduceMotion || state.reduced || state.keyboardNavigation ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.20)
@@ -906,38 +989,42 @@ struct BistView: View {
                 .frame(maxHeight: .infinity)
                 .bistInteractionRegion(.drag)
                 .accessibilityLabel("Drag bist to move")
-            BistButton {
-                state.toggleSettings()
-            } label: {
-                Image(systemName: "gearshape").font(.system(size: 13)).frame(width: 30, height: 32)
-                    .foregroundColor(state.showSettings ? accent : muted)
-                    .background(state.showSettings ? accent.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 8))
-            }.buttonStyle(.plain).accessibilityLabel("Settings").help("Settings · ⌘,")
             Color.clear.frame(width: 32)
         }.padding(.leading, 12).padding(.trailing, 9).frame(height: 48)
     }
     var tabs: some View {
-        HStack(spacing: 2) {
-            tab("Tasks", number: active.count, index: 0)
-            tab("Sessions", number: 0, index: 1)
-            tab("Note", number: 0, index: 2)
+        let open = scope.map { projects.stats[$0.id]?.open ?? 0 } ?? active.count
+        return KitTabs(items: [
+            .init(id: PanelTab.overview, title: "Overview", help: "Overview · ⌘0"),
+            .init(id: 0, title: "Tasks", count: compactRail ? 0 : open, help: "Tasks · ⌘1"),
+            .init(id: 1, title: "Sessions", help: "Sessions · ⌘2"),
+            .init(id: 2, title: "Note", help: "Note · ⌘3")
+        ], selection: state.showSettings || state.showLearn || state.projectForm != nil ? -1 : state.selectedTab, fontSize: compactRail ? 12 : 13, spacing: compactRail ? 6 : 10) { index in
+            withAnimation(navigationMotion) { state.selectTab(index) }
         }
     }
-    func tab(_ title: String, number: Int, index: Int) -> some View {
-        BistButton { withAnimation(navigationMotion) { state.selectTab(index) } } label: {
-            HStack(spacing: 5) {
-                Text(title).font(.system(size: 13, weight: state.selectedTab == index ? .semibold : .medium))
-                if number > 0 { Text("\(number)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(muted) }
-            }.foregroundColor(state.selectedTab == index ? ink : muted).padding(.horizontal, 10).frame(height: 28)
-                .background(state.selectedTab == index ? ink.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(state.selectedTab == index ? .isSelected : []).help("\(title) · ⌘\(index + 1)")
+    @ViewBuilder var overview: some View {
+        if let scope { ProjectPage(label: scope, store: store, projects: projects, actions: projectActions) }
+        else { PortfolioPage(store: store, projects: projects, actions: projectActions) }
+    }
+    private var projectActions: ProjectActions {
+        ProjectActions(
+            openTask: { state.detailID = $0 },
+            openSession: { session in
+                sessionBrowser.collection = sessionBrowser.isRead(session) ? .archived : .recent
+                state.selectTab(1)
+                DispatchQueue.main.async { sessionBrowser.selectedID = session.id }
+            },
+            openTab: { state.selectTab($0) }, selectProject: { state.selectProject($0) },
+            newProject: { state.projectForm = .new }, editProject: { state.projectForm = .edit($0) },
+            learn: { state.showLearn = true }, addTask: { state.selectTab(0); state.focusAddToken += 1 })
     }
     var taskContent: some View {
-        ChecklistPane(store: store, openTask: { state.detailID = $0 }, focusRequest: state.focusAddToken, reducedMotion: reduceMotion || state.reduced, viewState: checklistViewState)
+        ChecklistPane(store: store, openTask: { state.detailID = $0 }, focusRequest: state.focusAddToken, reducedMotion: reduceMotion || state.reduced, viewState: checklistViewState,
+                      scope: scope, members: scope.map { Set(projects.tasks(in: $0.id).map(\.id)) }, projects: projects)
     }
     @ViewBuilder var bottomStatus: some View {
-        if let error = store.storeError { Text(error).font(.system(size: 10)).foregroundColor(.red).lineLimit(3) }
+        if let error = store.storeError { Text(error).font(.system(size: 10)).foregroundColor(danger).lineLimit(3) }
         else if store.canUndo {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(accent).font(.system(size: 11))
@@ -949,7 +1036,8 @@ struct BistView: View {
     }
     var sessionContent: some View {
         SessionsPane(store: store, connection: localSessions, browser: sessionBrowser, active: state.expanded,
-                     addLink: { state.showSessionForm = true })
+                     addLink: { state.showSessionForm = true },
+                     scope: scope.map { label in { projects.project(of: $0) == label.id } })
     }
 }
 
@@ -969,28 +1057,37 @@ struct SessionForm: View {
     @State private var url = ""
     @State private var error = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 17) {
-            BistButton(action: close) { Label("Sessions", systemImage: "chevron.left").font(.system(size: 11, weight: .medium)) }.buttonStyle(.plain).foregroundColor(accent)
-            Text("Add a session link").font(.system(size: 17, weight: .semibold))
-            Text("Save an existing session URL. Local Codex and Claude sessions appear automatically under Recent.").font(.system(size: 12)).foregroundColor(muted).lineSpacing(3)
-            Picker("Provider", selection: $provider) { ForEach(SessionProvider.allCases, id: \.self) { Text(providerName($0)).tag($0) } }.pickerStyle(.menu).bistPointingHand()
+        VStack(alignment: .leading, spacing: 18) {
+            PanelNavigationButton(title: "Sessions", symbol: "chevron.left", action: close)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Add a session link").font(BistType.display)
+                Text("Local Codex and Claude sessions already appear under Recent. Use this for anything else.")
+                    .font(BistType.body).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+            }
+            KitPicker(title: "Provider", selection: provider,
+                      options: SessionProvider.allCases.map { KitOption(id: $0, title: providerName($0)) },
+                      select: { provider = $0 }) { active in
+                KitPropertyLabel(title: "Provider", value: providerName(provider), symbol: "bubble.left", hovered: active)
+            }.padding(.horizontal, -9)
             linkField("Session title", text: $title, hint: "A name you’ll recognize")
             linkField("Session URL", text: $url, hint: "https://…")
-            if let saveError = store.storeError { Text(saveError).font(.system(size: 11)).foregroundColor(.red) }
-            if error { Text("Enter a title and a full http or https link without credentials.").font(.system(size: 11)).foregroundColor(.red) }
-            Spacer()
-            BistButton { error = false; guard safeURL(url) != nil && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { error = true; return }; if store.addSession(provider: provider, title: title, url: url) { saved() } } label: { Text("Save link").frame(maxWidth: .infinity).font(.system(size: 12, weight: .semibold)) }.buttonStyle(TactileStyle(prominent: true))
+            if let saveError = store.storeError { Text(saveError).font(BistType.small).foregroundColor(danger) }
+            if error { Text("Enter a title and a full http or https link without credentials.").font(BistType.small).foregroundColor(danger) }
+            KitAction("Save link", prominent: true, action: save)
+            Spacer(minLength: 0)
         }.padding(.horizontal, 23).padding(.bottom, 23)
+    }
+    private func save() {
+        error = false
+        guard safeURL(url) != nil, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { error = true; return }
+        if store.addSession(provider: provider, title: title, url: url) { saved() }
     }
     private func linkField(_ label: String, text: Binding<String>, hint: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.system(size: 11, weight: .medium))
-            ZStack(alignment: .leading) {
-                if text.wrappedValue.isEmpty {
-                    Text(hint).font(.system(size: 12)).foregroundColor(muted).allowsHitTesting(false).accessibilityHidden(true)
-                }
-                TextField("", text: text).textFieldStyle(.plain).font(.system(size: 12)).bistTextEntry().accessibilityLabel(label)
-            }.padding(10).background(ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            Text(label).font(BistType.label).foregroundColor(muted)
+            TextField(hint, text: text).textFieldStyle(.plain).font(BistType.body).bistTextEntry().accessibilityLabel(label)
+                .onSubmit(save).padding(.horizontal, 11).frame(height: 34)
+                .background(ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
     }
 }
@@ -1003,30 +1100,42 @@ struct InboxView: View {
     @State private var error: String?
     @State private var loaded = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            BistButton(action: close) { Label("Back", systemImage: "chevron.left").font(.system(size: 11, weight: .medium)) }.buttonStyle(.plain).foregroundColor(accent)
-            Text("Review local updates").font(.system(size: 20, weight: .medium))
-            Text("Proposed tasks wait for your review. No background sync is running.").font(.system(size: 12)).foregroundColor(muted).lineSpacing(3)
+        VStack(alignment: .leading, spacing: 16) {
+            PanelNavigationButton(title: "Back", symbol: "chevron.left", action: close)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Review local updates").font(BistType.display)
+                Text("Proposed tasks wait here until you add them.").font(BistType.body).foregroundColor(muted)
+            }
             if !loaded { ProgressView().controlSize(.small) }
-            if let error = error { Text(error).font(.system(size: 11)).foregroundColor(.red) }
+            if let error { Text(error).font(BistType.small).foregroundColor(danger).fixedSize(horizontal: false, vertical: true) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if loaded && proposals.isEmpty && error == nil { Text("No proposed tasks yet.").foregroundColor(muted).padding(.top, 20) }
-                    ForEach(proposals) { p in
-                        VStack(alignment: .leading, spacing: 5) { Text(p.title).fontWeight(.medium); Text(p.nextAction).font(.system(size: 11)).foregroundColor(muted); Text("Source: \(p.source)").font(.system(size: 10)).foregroundColor(muted) }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(surfaceHighlight.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+                    if loaded && proposals.isEmpty && error == nil {
+                        Text("No proposed tasks yet.").font(BistType.body).foregroundColor(muted).padding(.top, 12)
                     }
-                }
+                    ForEach(proposals) { proposal in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(proposal.title).font(BistType.title)
+                            Text(proposal.nextAction).font(BistType.body).foregroundColor(muted)
+                            Text("From \(proposal.source)").font(BistType.small).foregroundColor(muted)
+                        }.kitCard()
+                    }
+                }.background(OverlayScrollStyle())
             }
             if !proposals.isEmpty {
-                BistButton {
-                    guard store.importProposals(proposals) else { error = store.storeError; return }
-                    let imported = Set(proposals.map(\.id))
-                    do { try LocalInbox(directory: directory).consume(ids: imported); proposals = try LocalInbox(directory: directory).load(); if proposals.isEmpty { close() } }
-                    catch { self.error = error.localizedDescription }
-                } label: { Text("Add \(proposals.count) task\(proposals.count == 1 ? "" : "s")").frame(maxWidth: .infinity) }.buttonStyle(TactileStyle(prominent: true))
+                KitAction("Add \(proposals.count) task\(proposals.count == 1 ? "" : "s")", prominent: true, action: add)
             }
         }.padding(.horizontal, 23).padding(.bottom, 23)
         .onAppear { do { proposals = try LocalInbox(directory: directory).load() } catch { self.error = error.localizedDescription }; loaded = true }
+    }
+    private func add() {
+        guard store.importProposals(proposals) else { error = store.storeError; return }
+        let imported = Set(proposals.map(\.id))
+        do {
+            try LocalInbox(directory: directory).consume(ids: imported)
+            proposals = try LocalInbox(directory: directory).load()
+            if proposals.isEmpty { close() }
+        } catch { self.error = error.localizedDescription }
     }
 }
 

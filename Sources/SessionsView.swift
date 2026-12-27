@@ -10,6 +10,8 @@ struct SessionsPane: View {
     @ObservedObject var browser: SessionBrowserState
     let active: Bool
     let addLink: () -> Void
+    /// Which sessions belong to the chosen project. Nil shows all of them.
+    var scope: ((LocalAgentSession) -> Bool)? = nil
     @State private var changedLink = false
     @State private var showFullResponse = false
     @State private var hoveredID: String?
@@ -21,7 +23,11 @@ struct SessionsPane: View {
     @Environment(\.bistReduced) private var reduced
     @Environment(\.accessibilityReduceMotion) private var systemReduced
 
-    private var sessions: [LocalAgentSession] { browser.collection == .history ? connection.scan.sessions : connection.inboxSessions }
+    private var sessions: [LocalAgentSession] {
+        let all = browser.collection == .history ? connection.scan.sessions : connection.inboxSessions
+        guard let scope else { return all }
+        return all.filter(scope)
+    }
     private var selected: LocalAgentSession? { browser.selectedID.flatMap { id in sessions.first { $0.id == id } } }
     private var updates: [LocalAgentSession] { browser.inbox(sessions, running: connection.busyIDs, archived: browser.collection == .archived) }
     private var initialLoad: Bool { connection.scan.messages.isEmpty && sessions.isEmpty }

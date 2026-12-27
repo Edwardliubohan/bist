@@ -15,6 +15,25 @@ struct ProjectProfile: Codable, Identifiable, Equatable {
     var milestones: [ProjectMilestone] = []
     var brief: ProjectBrief? = nil
 
+    /// Means nobody picked a symbol, so one is worked out from the name.
+    static let automaticSymbol = "circle.hexagongrid"
+    /// A symbol the name suggests, or its first letter as "letter.S".
+    static func symbol(_ chosen: String, for name: String) -> String {
+        guard chosen == automaticSymbol else { return chosen }
+        let words = Set(name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        let hints: [(String, Set<String>)] = [
+            ("graduationcap.fill", ["school", "class", "classes", "college", "university", "course", "courses", "study"]),
+            ("house.fill", ["home", "house", "condo", "apartment", "relocation", "moving", "sublet", "rent"]),
+            ("flask.fill", ["research", "lab", "science"]),
+            ("heart.fill", ["health", "family", "fitness", "gym"]),
+            ("dollarsign", ["money", "finance", "finances", "taxes", "budget"]),
+            ("airplane", ["travel", "trip", "trips"]),
+            ("briefcase.fill", ["work", "job", "jobs", "career"])
+        ]
+        if let hint = hints.first(where: { !$0.1.isDisjoint(with: words) }) { return hint.0 }
+        return "letter." + (name.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() } ?? "•")
+    }
+
     init(id: UUID) { self.id = id }
     init(from decoder: Decoder) throws {
         let v = try decoder.container(keyedBy: CodingKeys.self)

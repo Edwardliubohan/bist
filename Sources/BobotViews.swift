@@ -7,29 +7,30 @@ struct BobotAssignment: View {
     let saveDraft: () -> TaskItem?
     @EnvironmentObject private var bobot: BobotStore
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if let job = bobot.latest(for: task.id), !job.terminal {
-                Text(job.status).font(.system(size: 11)).foregroundColor(accent)
-                Text("Follow this task in Sessions.").font(.system(size: 10)).foregroundColor(muted)
+                Text(job.status).font(BistType.label).foregroundColor(accent)
+                Text("Follow this task in Sessions.").font(BistType.small).foregroundColor(muted)
             } else {
                 if let job = bobot.latest(for: task.id), job.state == "completed" {
-                    Text("Agent done · ready for your review").font(.system(size: 11)).foregroundColor(accent)
-                    if let result = job.result {
-                        Text(result).font(.system(size: 10)).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let link = job.resultURL, let url = AppStore.safeURL(link) {
-                        Link("Open output", destination: url).font(.system(size: 10)).foregroundColor(accent)
-                    }
-                    Text("Check Me when you’ve reviewed and finished your part.")
-                        .font(.system(size: 10)).foregroundColor(muted)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Agent done · ready for your review").font(BistType.label).foregroundColor(accent)
+                        if let result = job.result {
+                            Text(result).font(BistType.body).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let link = job.resultURL, let url = AppStore.safeURL(link) {
+                            Link("Open output", destination: url).font(BistType.label).foregroundColor(accent)
+                        }
+                        Text("Check Me when you’ve reviewed and finished your part.")
+                            .font(BistType.small).foregroundColor(muted)
+                    }.kitCard()
                 }
-                BistButton("Ask Bobot to do this") { if let saved = saveDraft() { _ = bobot.assign(saved) } }
-                    .buttonStyle(TactileStyle(compact: true)).font(.system(size: 11))
-                Text(bobot.connected ? "Saves your edits, then sends the task name and details to Bobot." : "Saves your edits and queues this task. Connect Bobot in Sessions to start work.")
-                    .font(.system(size: 10)).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+                KitAction("Ask Bobot to do this", symbol: "sparkles") { if let saved = saveDraft() { _ = bobot.assign(saved) } }
+                Text(bobot.connected ? "Sends the task name and details to Bobot." : "Queues this task. Connect Bobot in Sessions to start work.")
+                    .font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
             }
-            if let error = bobot.error { Text(error).font(.system(size: 10)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
+            if let error = bobot.error { Text(error).font(BistType.small).foregroundColor(danger).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
@@ -49,8 +50,8 @@ struct BobotQuestionView: View {
                 TextField("Your answer", text: Binding(get: { bobot.questionDrafts[question.id] ?? "" }, set: { bobot.questionDrafts[question.id] = $0 }), axis: .vertical)
                     .lineLimit(3...6).textFieldStyle(.plain).font(.system(size: 12)).bistTextEntry()
                     .padding(8).background(surfaceHighlight.opacity(0.5), in: RoundedRectangle(cornerRadius: 8)).accessibilityLabel("Answer Bobot")
-                if let error = bobot.error { Text(error).font(.system(size: 10)).foregroundColor(.red) }
-                if (bobot.questionDrafts[question.id] ?? "").count > 8000 { Text("Keep your answer under 8,000 characters.").font(.system(size: 10)).foregroundColor(.red) }
+                if let error = bobot.error { Text(error).font(.system(size: 10)).foregroundColor(danger) }
+                if (bobot.questionDrafts[question.id] ?? "").count > 8000 { Text("Keep your answer under 8,000 characters.").font(.system(size: 10)).foregroundColor(danger) }
                 HStack {
                     BistButton("Later", action: close).buttonStyle(.plain).foregroundColor(muted)
                     Spacer()
@@ -99,7 +100,7 @@ struct BobotJobDetail: View {
                 Text("Cancellation tells Bobot to stop at its next status check. Actions already taken remain.")
                     .font(.system(size: 10)).foregroundColor(muted)
             }
-            if let error = bobot.error { Text(error).font(.system(size: 10)).foregroundColor(.red) }
+            if let error = bobot.error { Text(error).font(.system(size: 10)).foregroundColor(danger) }
         }
     }
 }

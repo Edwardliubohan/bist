@@ -27,7 +27,7 @@ enum ProjectMatcher {
         if let parentProjectID { return result(parentProjectID, 1, "Same project as parent") }
         if let directory = item.directory {
             let hits = folderMatches(directory, projects)
-            if !hits.isEmpty { return hits.count == 1 ? result(hits.first!, 1, "Project folder") : nil }
+            if !hits.isEmpty { return hits.count == 1 ? result(hits.first!, 1, "Its folder belongs here") : nil }
         }
         let index = cache.withLock { cached -> Index in
             if let cached, cached.projects == projects { return cached }
@@ -37,7 +37,7 @@ enum ProjectMatcher {
         }
         let text = normalized(item.title + "\n" + item.detail)
         let named = index.names.filter { $0.phrases.contains(where: text.contains) }
-        if !named.isEmpty { return named.count == 1 ? result(named[0].id, 0.98, "Project name or alias") : nil }
+        if !named.isEmpty { return named.count == 1 ? result(named[0].id, 0.98, "The title mentions it") : nil }
 
         let words = tokens(text)
         guard !words.isEmpty else { return nil }
@@ -49,7 +49,7 @@ enum ProjectMatcher {
         let ranked = scores.sorted { $0.value > $1.value }
         guard let best = ranked.first, best.value >= 1,
               best.value - (ranked.dropFirst().first?.value ?? 0) >= 0.9 else { return nil }
-        return result(best.key, 0.8, "Similar to previous tasks")
+        return result(best.key, 0.8, "Like others you filed here")
     }
 
     private static func folderMatches(_ directory: String, _ projects: [ProjectDescriptor]) -> Set<UUID> {

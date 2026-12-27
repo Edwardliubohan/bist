@@ -108,7 +108,7 @@ struct TaskDisclosureTests {
         pump(0.3)
         let entryScroll = descendants(entryHost).compactMap { $0 as? NSScrollView }.first!
         let entryDocument = entryScroll.documentView!
-        let flatHeight = entryDocument.frame.height + 80 * 30
+        let flatHeight = entryDocument.frame.height + 80 * TaskRowReveal.height
         for index in 0..<80 { precondition(store.addTask(title: "Later \(index)", horizon: .longerTerm)) }
         pump(0.3)
         precondition(abs(entryDocument.frame.height - flatHeight) < 1, "Deferred rows preserve the entire second section")
@@ -122,16 +122,16 @@ struct TaskDisclosureTests {
         repeat {
             pump(0.02)
             entryHost.layoutSubtreeIfNeeded()
-        } while Date() < deadline && (!(entryWindow.firstResponder is NSTextView) || abs(entryDocument.frame.height - flatHeight - 30) >= 1)
+        } while Date() < deadline && (!(entryWindow.firstResponder is NSTextView) || abs(entryDocument.frame.height - flatHeight - TaskRowReveal.height) >= 1)
         precondition(state.inlineSubtaskParentID == lastID && entryWindow.firstResponder is NSTextView,
                      "Inline entry receives keyboard focus under the last deferred row")
-        precondition(abs(entryDocument.frame.height - flatHeight - 30) < 1, "Inline entry fits under the last deferred row")
+        precondition(abs(entryDocument.frame.height - flatHeight - TaskRowReveal.height) < 1, "Inline entry fits under the last deferred row")
         state.inlineSubtaskParentID = nil
         pump(0.3)
         precondition(abs(entryDocument.frame.height - flatHeight) < 1, "Closing inline entry restores deferred layout")
         for index in 0..<4 { precondition(store.addTask(title: "Nested \(index)", parentID: lastID)) }
         pump(0.4)
-        let nestedHeight = flatHeight + 4 * 30
+        let nestedHeight = flatHeight + 4 * TaskRowReveal.height
         precondition(abs(entryDocument.frame.height - nestedHeight) < 1, "Nested deferred rows reserve full scroll space")
         entryScroll.contentView.scroll(to: CGPoint(x: 0, y: nestedHeight - entryScroll.contentView.bounds.height))
         entryScroll.reflectScrolledClipView(entryScroll.contentView)

@@ -21,7 +21,7 @@ A project **is** a tag. I considered a separate project type and decided against
 
 - The rail is on the left on every screen. It shows names when the panel is at least 560 points wide and collapses to icons below that.
 - Everything + Overview is the Projects page. A project + Overview is that project's page.
-- ⌘0 is Overview, ⌘1 to ⌘3 stay as they were, ⌥⌘↑ and ⌥⌘↓ move between projects.
+- ⌘0 is Overview, ⌘1 to ⌘3 stay as they were, ⌃⌘↑ and ⌃⌘↓ move between projects.
 
 ## Filing
 
@@ -43,4 +43,6 @@ bist calls the `claude` and `codex` CLIs already signed in on this Mac, so there
 | Messages | `chat.db`, read only, needs Full Disk Access |
 | About me | pasted text, for memories kept only on claude.ai or chatgpt.com |
 
-Everything read is untrusted data. Engines run with no file, shell or write tools and can only return JSON matching a schema, so a hostile email can at worst write a wrong sentence in a brief.
+Everything read is untrusted data. ChatGPT runs in a read-only sandbox. Claude runs with no built-in tools, hooks or plugins, and answers must match a JSON schema.
+
+Briefs with Gmail switched on are the one exception. Claude Code hides account connectors in its strictest mode, so those runs load the normal user settings, allow only `search_threads` and `get_thread`, and deny every Gmail write and every other connector by name. If your own Claude settings already allow more Gmail tools, bist refuses to use mail at all. A hostile email should at worst put a wrong sentence in a brief.

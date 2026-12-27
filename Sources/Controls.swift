@@ -226,9 +226,7 @@ struct TactileStyle: ButtonStyle {
         configuration.label
             .foregroundColor(prominent ? actionInk : ink)
             .padding(.horizontal, compact ? 8 : 12).padding(.vertical, compact ? 7 : 9)
-            .background(RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous).fill(prominent ? AnyShapeStyle(LinearGradient(colors: [BistPalette.color((0.73, 0.29, 0.08), (0.98, 0.55, 0.27)), accent], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(surfaceHighlight.opacity(configuration.isPressed ? 0.35 : 0.62))))
-            .overlay(RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous).strokeBorder(surfaceBorder.opacity(prominent ? 0.25 : 0.8), lineWidth: 0.8))
-            .shadow(color: (prominent ? accent : .black).opacity(configuration.isPressed ? 0.03 : 0.10), radius: configuration.isPressed ? 1 : 3, x: 0, y: configuration.isPressed ? 0 : 2)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(prominent ? accent : ink.opacity(configuration.isPressed ? 0.10 : 0.06)))
             .scaleEffect(configuration.isPressed && !(reduce || localReduce) ? 0.97 : 1)
             .animation(reduce || localReduce ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
             .contentShape(RoundedRectangle(cornerRadius: 12))

@@ -32,7 +32,10 @@ struct ProjectContextReader: Sendable {
             let base = environment["T3CODE_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".t3")
             paths = [claude.appendingPathComponent("projects"), codex.appendingPathComponent("sessions"), base.appendingPathComponent("userdata/statev2.sqlite")]
         case .personal, .tasks: return .ready("In bist")
-        case .email: return .unavailable("Requires the Claude Gmail connector")
+        case .email:
+            let gmail = GmailAccess.current(home: home)
+            if gmail.widened { return .unavailable("Off, because your Claude settings pre-approve connector tools") }
+            return gmail.connected ? .ready("Read only, through Gmail in Claude") : .unavailable("Connect Gmail in your Claude settings first")
         }
         return paths.contains { FileManager.default.isReadableFile(atPath: $0.path) } ? .ready("Local files") : .unavailable("No local files found")
     }
@@ -180,5 +183,41 @@ struct ProjectContextReader: Sendable {
         secrets.reduce(text) { value, regex in
             regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: "[redacted]")
         }
+    }
+}
+
+/// What the signed-in Claude CLI may do with Gmail. Reading is two tools. Everything else is denied by name,
+/// and the CLI runs in dontAsk mode, which refuses any tool that is not on the allow list.
+struct GmailAccess: Sendable {
+    let connected: Bool
+    /// A user rule that already allows MCP tools would widen the allow list, so email stays off.
+    let widened: Bool
+    let otherServers: [String]
+
+    var usable: Bool { connected && !widened }
+    /// Denying the other servers also keeps their tool schemas out of the prompt.
+    var denied: [String] { Self.writes + ["mcp__plugin_*"] + otherServers }
+
+    private static let prefix = "mcp__claude_ai_Gmail__"
+    static let reads = ["search_threads", "get_thread"].map { prefix + $0 }
+    static let writes = ["send_message", "send_draft", "reply", "forward", "create_draft", "update_draft", "delete_draft", "get_draft", "list_drafts",
+                         "trash_message", "trash_thread", "untrash_message", "untrash_thread", "mark_message_spam", "mark_thread_spam",
+                         "unmark_message_spam", "unmark_thread_spam", "label_message", "label_thread", "unlabel_message", "unlabel_thread",
+                         "apply_sensitive_message_label", "apply_sensitive_thread_label", "update_message_labels", "create_label", "update_label",
+                         "delete_label", "list_labels", "get_message", "download_gmail_attachment"].map { prefix + $0 }
+
+    static func current(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> GmailAccess {
+        func json(_ path: String) -> [String: Any] {
+            guard let data = try? Data(contentsOf: home.appendingPathComponent(path)) else { return [:] }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        }
+        let state = json(".claude.json")
+        let connectors = state["claudeAiMcpEverConnected"] as? [String] ?? []
+        let servers = (state["mcpServers"] as? [String: Any]).map { Array($0.keys) } ?? []
+        let allow = (json(".claude/settings.json")["permissions"] as? [String: Any])?["allow"] as? [String] ?? []
+        let names = (connectors.filter { $0 != "claude.ai Gmail" } + servers).map { name in
+            "mcp__" + String(name.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") ? $0 : "_" })
+        }
+        return GmailAccess(connected: connectors.contains("claude.ai Gmail"), widened: allow.contains { $0.hasPrefix("mcp") || $0 == "*" }, otherServers: names)
     }
 }

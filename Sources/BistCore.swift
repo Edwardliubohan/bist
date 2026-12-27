@@ -334,7 +334,7 @@ final class AppStore: ObservableObject {
     }
 
     private struct UndoEntry {
-        let snapshot: BistSnapshot
+        var snapshot: BistSnapshot
         let label: String
     }
     /// Drafts for deleted tasks stay available for every retained Undo action.
@@ -775,12 +775,12 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
-    func addLabel(name: String, color: TaskLabelColor) -> Bool {
+    func addLabel(id: UUID = UUID(), name: String, color: TaskLabelColor) -> Bool {
         guard !blockedByUnreadableStore, let name = validLabelName(name) else { return false }
         guard !labels.contains(where: { $0.name.lowercased() == name.lowercased() }) else {
             storeError = "A label with this name already exists."; return false
         }
-        return commit(label: "Label added") { $0.labels.append(TaskLabel(name: name, color: color)) }
+        return commit(label: "Project added") { $0.labels.append(TaskLabel(id: id, name: name, color: color)) }
     }
 
     @discardableResult
@@ -792,13 +792,13 @@ final class AppStore: ObservableObject {
         }
         let updated = TaskLabel(id: id, name: name, color: color)
         guard updated != labels[index] else { storeError = nil; return true }
-        return commit(label: "Label updated") { $0.labels[index] = updated }
+        return commit(label: "Project updated") { $0.labels[index] = updated }
     }
 
     @discardableResult
     func deleteLabel(id: UUID) -> Bool {
         guard labels.contains(where: { $0.id == id }) else { return false }
-        return commit(label: "Label removed") { value in
+        return commit(label: "Project removed") { value in
             value.labels.removeAll { $0.id == id }
             for index in value.tasks.indices { value.tasks[index].labelIDs.removeAll { $0 == id } }
         }
@@ -813,6 +813,34 @@ final class AppStore: ObservableObject {
         }
         guard tasks[index].labelIDs != labelIDs else { storeError = nil; return true }
         return commit(label: "Task labels updated") { $0.tasks[index].labelIDs = labelIDs }
+    }
+
+    /// Files untagged tasks on the person's behalf, given task ID to label ID.
+    /// This is not an edit they made, so it adds no Undo step. Retained Undo
+    /// snapshots get the same tag, otherwise undoing an unrelated change would
+    /// silently unfile the task again.
+    @discardableResult
+    func fileTasks(_ assignments: [UUID: UUID]) -> Set<UUID> {
+        guard !blockedByUnreadableStore else { return [] }
+        let known = Set(labels.map(\.id))
+        func apply(_ value: inout BistSnapshot, known: Set<UUID>) -> Set<UUID> {
+            var filed = Set<UUID>()
+            for index in value.tasks.indices where value.tasks[index].labelIDs.isEmpty {
+                guard let labelID = assignments[value.tasks[index].id], known.contains(labelID) else { continue }
+                value.tasks[index].labelIDs = [labelID]
+                filed.insert(value.tasks[index].id)
+            }
+            return filed
+        }
+        var after = snapshot
+        let filed = apply(&after, known: known)
+        guard !filed.isEmpty, write(after) else { return [] }
+        for index in undoEntries.indices {
+            let available = Set(undoEntries[index].snapshot.labels.map(\.id))
+            _ = apply(&undoEntries[index].snapshot, known: available)
+        }
+        tasks = after.tasks
+        return filed
     }
 
     @discardableResult

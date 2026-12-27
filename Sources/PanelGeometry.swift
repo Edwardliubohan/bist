@@ -29,7 +29,7 @@ struct PreviewTaskSelection<Element> {
 struct CornerLayout {
     static let cornerRadius: CGFloat = 16
     static let compactSize = CGSize(width: 48, height: 48)
-    static let expandedSize = CGSize(width: 360, height: 560)
+    static let expandedSize = CGSize(width: 680, height: 600)
     static let minimumExpandedSize = CGSize(width: 360, height: 320)
     static let edgeInset: CGFloat = 16
     static let compactHitInset: CGFloat = 2

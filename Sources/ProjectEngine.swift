@@ -20,15 +20,17 @@ struct ProjectEngine: Sendable {
     private let kind: ProjectEngineKind
     private let executableOverride: String?
     private let timeout: TimeInterval
+    private let gmail: GmailAccess
 
     init(kind: ProjectEngineKind, executableOverride: String? = nil) {
         self.init(kind: kind, executableOverride: executableOverride, timeout: 90)
     }
 
-    init(kind: ProjectEngineKind, executableOverride: String?, timeout: TimeInterval) {
+    init(kind: ProjectEngineKind, executableOverride: String?, timeout: TimeInterval, gmail: GmailAccess = .current()) {
         self.kind = kind
         self.executableOverride = executableOverride
         self.timeout = timeout
+        self.gmail = gmail
     }
 
     static func executable(_ kind: ProjectEngineKind) -> String? {
@@ -69,9 +71,10 @@ struct ProjectEngine: Sendable {
             data: ["items": try encode(batch), "projects": try encode(options)], schema: schema, fast: true)
         let ids = Set(batch.map(\.id))
         var seen = Set<String>()
-        return try response.results.map { row in
+        // One bad row should not cost the whole batch.
+        return response.results.compactMap { row in
             guard ids.contains(row.itemID), seen.insert(row.itemID).inserted,
-                  row.projectID.map({ id in options.contains { $0.id == id } }) ?? true else { throw ProjectEngineError.badOutput }
+                  row.projectID.map({ id in options.contains { $0.id == id } }) ?? true else { return nil }
             return FilingResult(itemID: row.itemID, projectID: row.projectID, confidence: min(1, max(0, row.confidence)),
                                 reason: clean(row.reason, 100).split(whereSeparator: \.isWhitespace).prefix(6).joined(separator: " "))
         }
@@ -93,7 +96,7 @@ struct ProjectEngine: Sendable {
             let name = clean(idea.name, 60)
             let key = ProjectMatcher.normalized(name)
             let prior = existing.first { ProjectMatcher.normalized($0.name) == key || $0.aliases.contains { ProjectMatcher.normalized($0) == key } }
-            if let id = idea.existingID, !options.contains(where: { $0.id == id }) || (prior != nil && prior?.id != id) { throw ProjectEngineError.badOutput }
+            if let id = idea.existingID, !options.contains(where: { $0.id == id }) || (prior != nil && prior?.id != id) { continue }
             let id = idea.existingID ?? prior?.id
             guard !name.isEmpty, names.insert(key).inserted, id.map({ used.insert($0).inserted }) ?? true else { continue }
             proposals.append(ProjectProposal(existingID: id, name: name, symbol: idea.symbol, color: idea.color,
@@ -104,7 +107,7 @@ struct ProjectEngine: Sendable {
     }
 
     func brief(for project: ProjectDescriptor, note: String, openTasks: [String], recentlyDone: [String], context: [ContextExcerpt], includeEmail: Bool) async throws -> ProjectBrief {
-        let mail = includeEmail && kind == .claude
+        let mail = includeEmail && kind == .claude && gmail.usable
         let evidence = excerpts(context)
         let sources = Set(evidence.map(\.source)).union(mail ? [.tasks, .email] : [.tasks])
         let schema = Schema.object([
@@ -215,13 +218,13 @@ struct ProjectEngine: Sendable {
                 + disabled.flatMap { ["--disable", $0] }
                 + ["--enable", "skip_host_skill_discovery", "-c", "web_search=\"disabled\"", "-s", "read-only", "-m", fast ? "gpt-6-luna" : "gpt-6-sol", "--output-schema", "schema", "-o", "answer", "-"]
         }
-        let gmail = "mcp__claude_ai_Gmail__"
-        let allowed = mail ? [gmail + "search_threads", gmail + "get_thread"] : []
-        let denied = ["send_email", "send_message", "send_draft", "reply_to_email", "reply_to_thread", "trash_thread", "trash_message", "label_thread", "label_message", "create_draft", "modify_thread"].map { gmail + $0 }
+        let allowed = mail ? GmailAccess.reads : []
+        let denied = mail ? gmail.denied : GmailAccess.writes
         var args = ["-p", "--output-format", "json", "--json-schema", String(decoding: spec, as: UTF8.self), "--model", fast ? "haiku" : "sonnet",
-                    "--no-session-persistence", "--tools", "", "--restricted", "--safe-mode", "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                    "--setting-sources", "", "--settings", #"{"disableAllHooks":true}"#, "--disable-slash-commands"]
-        if !mail { args.append("--strict-mcp-config") }
+                    "--no-session-persistence", "--tools", "", "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                    "--setting-sources", mail ? "user" : "", "--settings", #"{"disableAllHooks":true}"#, "--disable-slash-commands"]
+        // Connectors only load without safe mode, so email runs lean on dontAsk, the two item allow list and the deny list.
+        if !mail { args += ["--restricted", "--safe-mode", "--strict-mcp-config"] }
         return args + ["--allowedTools", "StructuredOutput"] + allowed + ["--disallowedTools"] + denied
     }
 
@@ -265,7 +268,7 @@ struct ProjectEngine: Sendable {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = stderr
-        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(fast ? timeout : timeout * 2))
         do { try process.run() } catch { throw ProjectEngineError.failed }
         do {
             while process.isRunning {
