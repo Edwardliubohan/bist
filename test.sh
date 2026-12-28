@@ -79,7 +79,7 @@ build/tests/inline-subtask
 compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/AppearanceTests.swift -o build/tests/appearance
 build/tests/appearance
 
-for suite in ProjectMatcherTests ProjectContextTests ProjectEngineTests ProjectStoreTests; do
+for suite in ProjectMatcherTests ProjectContextTests MessageHistoryTests ProjectEngineTests ProjectStoreTests; do
     compile -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift "Tests/$suite.swift" -o "build/tests/$suite"
     "build/tests/$suite"
 done

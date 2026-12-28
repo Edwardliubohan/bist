@@ -736,7 +736,6 @@ extension ContextSourceKind {
         case .claudeMem: return "claude-mem summaries"
         case .email: return "Gmail"
         case .messages: return "Messages"
-        case .weChat: return "WeChat"
         case .personal: return "About me"
         }
     }
@@ -748,7 +747,6 @@ extension ContextSourceKind {
         case .claudeMem: return "clock.arrow.circlepath"
         case .email: return "envelope"
         case .messages: return "message"
-        case .weChat: return "ellipsis.message"
         case .personal: return "person.text.rectangle"
         }
     }

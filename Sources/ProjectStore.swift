@@ -10,6 +10,10 @@ struct ProjectIntelligence {
     var read: (Set<ContextSourceKind>, ProjectDescriptor?, Date?, Int) async -> [ContextExcerpt]
     var availability: (ContextSourceKind) async -> ContextAvailability
     var isInstalled: (ProjectEngineKind) -> Bool
+    /// The person's own messages. True reads the words, false only checks access.
+    var history: (Bool) async -> MessageHistory = { _ in MessageHistory() }
+    var observe: (ProjectEngineKind, String) async throws -> [String] = { _, _ in [] }
+    var portrait: (ProjectEngineKind, [String]) async throws -> String = { _, _ in "" }
 
     static func live(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                      environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
@@ -30,7 +34,12 @@ struct ProjectIntelligence {
                     ProjectContextReader(home: home, environment: environment).availability(kind)
                 }.value
             },
-            isInstalled: { ProjectEngine.executable($0) != nil }
+            isInstalled: { ProjectEngine.executable($0) != nil },
+            history: { texts in
+                await Task.detached(priority: .utility) { MessageHistoryReader(home: home).read(texts: texts) }.value
+            },
+            observe: { try await ProjectEngine(kind: $0).observe($1) },
+            portrait: { try await ProjectEngine(kind: $0).portrait($1) }
         )
     }
 }
@@ -50,6 +59,8 @@ struct ProjectSettings: Codable, Equatable {
     var engine: ProjectEngineKind = .claude
     var sources: Set<ContextSourceKind> = [.tasks, .sessions, .claudeMemory, .codexMemory, .claudeMem, .personal]
     var aboutMe = ""
+    /// Written from the person's own messages, only when they ask.
+    var personality: Personality? = nil
     var autoFile = true
     var autoBrief = true
     /// Lets briefs read each project’s own note. Off until chosen.
@@ -63,6 +74,7 @@ struct ProjectSettings: Codable, Equatable {
         engine = try v.decodeIfPresent(ProjectEngineKind.self, forKey: .engine) ?? .claude
         sources = try v.decodeIfPresent(Set<ContextSourceKind>.self, forKey: .sources) ?? Self().sources
         aboutMe = try v.decodeIfPresent(String.self, forKey: .aboutMe) ?? ""
+        personality = try v.decodeIfPresent(Personality.self, forKey: .personality)
         autoFile = try v.decodeIfPresent(Bool.self, forKey: .autoFile) ?? true
         autoBrief = try v.decodeIfPresent(Bool.self, forKey: .autoBrief) ?? true
         shareNotes = try v.decodeIfPresent(Bool.self, forKey: .shareNotes) ?? false
@@ -107,6 +119,9 @@ final class ProjectStore: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var learning = false
     @Published private(set) var learnError: String?
+    /// Parts read and parts in all, while a portrait is being written.
+    @Published private(set) var portraitProgress: (done: Int, total: Int)?
+    @Published private(set) var portraitError: String?
     @Published var proposals: [ProjectProposal]?
     @Published private(set) var briefing: Set<UUID> = []
     @Published private(set) var briefErrors: [UUID: String] = [:]
@@ -130,6 +145,7 @@ final class ProjectStore: ObservableObject {
     private var engineTask: Task<Void, Never>?
     private var engineRetryAfter = Date.distantPast
     private var learnTask: Task<Void, Never>?
+    private var portraitTask: Task<Void, Never>?
     private var briefQueue: Task<Void, Never>?
     private var described: [ProjectDescriptor] = []
     private var sessionCache: [String: (key: String, result: UUID?)] = [:]
@@ -587,6 +603,7 @@ final class ProjectStore: ObservableObject {
     }
     private func cancelEngineWork() {
         learnTask?.cancel()
+        portraitTask?.cancel()
         engineTask?.cancel()
         briefQueue?.cancel()
         briefJobs.values.forEach { $0.cancel() }
@@ -602,11 +619,99 @@ final class ProjectStore: ObservableObject {
     private func context(focus: ProjectDescriptor?, days: Double, limit: Int) async -> [ContextExcerpt] {
         let kinds = settings.sources.subtracting([.tasks, .personal, .email])
         var result = await intelligence.read(kinds, focus, Date().addingTimeInterval(-days * 86_400), limit)
-        let about = settings.aboutMe.trimmingCharacters(in: .whitespacesAndNewlines)
-        if settings.sources.contains(.personal), !about.isEmpty {
-            result.insert(ContextExcerpt(source: .personal, title: "About me", text: about), at: 0)
+        if settings.sources.contains(.personal) {
+            // An engine cuts each excerpt short, so longer text goes in pieces.
+            result.insert(contentsOf: Self.pieces(settings.aboutMe, "About me") + Self.pieces(settings.personality?.text ?? "", "Personality"), at: 0)
         }
         return result
+    }
+
+    private static func pieces(_ text: String, _ title: String) -> [ContextExcerpt] {
+        var pieces: [String] = []
+        for paragraph in text.components(separatedBy: "\n\n") {
+            var rest = Substring(paragraph.trimmingCharacters(in: .whitespacesAndNewlines))
+            while !rest.isEmpty {
+                let next = String(rest.prefix(850))
+                rest = rest.dropFirst(850)
+                if let last = pieces.last, last.count + next.count < 850 { pieces[pieces.count - 1] = last + "\n" + next } else { pieces.append(next) }
+            }
+        }
+        return pieces.prefix(8).map { ContextExcerpt(source: .personal, title: title, text: $0) }
+    }
+
+    // MARK: Personality
+
+    func writePortrait() {
+        guard portraitTask == nil else { return }
+        portraitProgress = (0, 0)
+        portraitTask = Task { [weak self] in
+            await self?.runPortrait()
+            self?.portraitTask = nil
+        }
+    }
+    func cancelPortrait() { portraitTask?.cancel() }
+
+    func runPortrait() async {
+        portraitError = nil
+        defer { portraitProgress = nil }
+        let engine = settings.engine
+        guard intelligence.isInstalled(engine) else { portraitError = "\(engine.title) isn’t installed on this Mac."; return }
+        let history = await intelligence.history(true)
+        let (parts, used) = history.parts()
+        guard !Task.isCancelled else { return }
+        guard history.lines.count >= 30 else {
+            portraitError = history.messages == .needsPermission || history.weChat == .needsPermission
+                ? "bist can’t open your messages yet. Allow Full Disk Access, then reopen bist."
+                : "There aren’t enough of your messages on this Mac to say anything true."
+            return
+        }
+        portraitProgress = (0, parts.count)
+        var notes = [[String]](repeating: [], count: parts.count)
+        var failed = 0
+        var stopped: Error?
+        let observe = intelligence.observe
+        // Three at a time is quick without tripping the plan's rate limit.
+        await withTaskGroup(of: (Int, Result<[String], Error>).self) { group in
+            var next = 0
+            func add() {
+                guard next < parts.count, stopped == nil, !Task.isCancelled else { return }
+                let index = next, part = parts[index]
+                next += 1
+                group.addTask {
+                    do { return (index, .success(try await observe(engine, part))) } catch { return (index, .failure(error)) }
+                }
+            }
+            for _ in 0..<3 { add() }
+            for await (index, result) in group {
+                switch result {
+                case .success(let found): notes[index] = found
+                case .failure(let error):
+                    failed += 1
+                    let known = error as? ProjectEngineError
+                    // Every other part would fail the same way.
+                    if known == .usageLimit || known == .notSignedIn || known == .notInstalled { stopped = error }
+                }
+                if !Task.isCancelled { portraitProgress = (min(parts.count, (portraitProgress?.done ?? 0) + 1), parts.count) }
+                add()
+            }
+        }
+        guard !Task.isCancelled else { return }
+        if let stopped { portraitError = Self.message(stopped); return }
+        guard failed * 2 <= parts.count else { portraitError = "Too much of your history couldn’t be read. Try again in a moment."; return }
+        do {
+            let text = try await intelligence.portrait(engine, notes.flatMap { $0 })
+            guard !Task.isCancelled else { return }
+            var gaps: [String] = []
+            if used < history.lines.count { gaps.append("An even sample, because the full history is too long") }
+            if failed > 0 { gaps.append("\(failed) of \(parts.count) parts failed") }
+            if history.packed > 0 { gaps.append("\(history.packed.formatted()) WeChat messages were compressed and couldn’t be read") }
+            let portrait = Personality(text: text, messages: used, weChat: history.lines.filter(\.weChat).count, from: history.lines.first?.date,
+                                       to: history.lines.last?.date, generatedAt: Date(), gaps: gaps.joined(separator: ". "))
+            updateSettings { $0.personality = portrait }
+            flush()
+        } catch {
+            if !Task.isCancelled { portraitError = Self.message(error) }
+        }
     }
 
     private func runLearning() async {

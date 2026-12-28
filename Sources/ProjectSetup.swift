@@ -154,7 +154,7 @@ struct ConnectionSettings: View {
     @ObservedObject var projects: ProjectStore
     @State private var availability: [ContextSourceKind: ContextAvailability] = [:]
     @State private var about = ""
-    private static let sources: [ContextSourceKind] = [.sessions, .claudeMemory, .codexMemory, .claudeMem, .email, .messages, .weChat]
+    private static let sources: [ContextSourceKind] = [.sessions, .claudeMemory, .codexMemory, .claudeMem, .email, .messages]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -174,6 +174,7 @@ struct ConnectionSettings: View {
                 KitSwitch(title: "Project notes", detail: "Briefs read that project’s note",
                           isOn: Binding(get: { projects.settings.shareNotes }, set: { on in projects.updateSettings { $0.shareNotes = on } }))
             }
+            PersonalitySection(projects: projects)
             VStack(alignment: .leading, spacing: 6) {
                 Text("About me").font(BistType.body)
                 TextEditor(text: $about).font(BistType.body).scrollContentBackground(.hidden).bistTextEntry()
@@ -201,7 +202,7 @@ struct ConnectionSettings: View {
                   isOn: Binding(get: { projects.settings.sources.contains(source) && !blocked }, set: { on in
                       projects.updateSettings { if on { $0.sources.insert(source) } else { $0.sources.remove(source) } }
                   })).disabled(blocked)
-        if case .needsPermission = state, projects.settings.sources.contains(source) {
+        if source == .messages, case .needsPermission = state, projects.settings.sources.contains(.messages) {
             KitAction("Open Full Disk Access", symbol: "lock.open") {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") { NSWorkspace.shared.open(url) }
             }.padding(.bottom, 6)
@@ -214,6 +215,105 @@ struct ConnectionSettings: View {
         case .needsPermission(let text), .unavailable(let text): return text
         case nil: return "Checking…"
         }
+    }
+}
+
+/// A portrait written from everything the person has sent. Runs only when asked.
+private struct PersonalitySection: View {
+    @ObservedObject var projects: ProjectStore
+    @State private var access: MessageHistory?
+    @State private var text = ""
+    @State private var showsSteps = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Your personality").font(BistType.body)
+            Text("Reads every message you’ve sent in Messages and WeChat, up to about a million characters, and writes a portrait of you. Your words go to \(projects.settings.engine.title). What other people wrote stays here.")
+                .font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+            source("Messages", detail: messagesDetail, ready: access?.messages == .ready)
+            source("WeChat", detail: weChatDetail, ready: access?.weChat == .ready)
+            if access?.weChat == .missing || access?.weChat == .locked {
+                BistButton { showsSteps.toggle() } label: {
+                    Text(showsSteps ? "Hide steps" : "How to add WeChat").font(BistType.small).foregroundColor(accent)
+                }.buttonStyle(.plain)
+                if showsSteps {
+                    Text("""
+                    1. Connect your iPhone to this Mac with a cable and pick it in Finder.
+                    2. Choose “Back up all of the data on your iPhone to this Mac”.
+                    3. Leave “Encrypt local backup” off. bist can’t open a locked backup.
+                    4. Press Back Up Now, then come back here.
+
+                    WeChat locks its history on the Mac, but the copy in an iPhone backup is readable. An unlocked backup holds a lot of private data, so delete it in Finder when you’re done.
+                    """).font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if access?.messages == .needsPermission || access?.weChat == .needsPermission {
+                KitAction("Open Full Disk Access", symbol: "lock.open") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") { NSWorkspace.shared.open(url) }
+                }
+            }
+            if let progress = projects.portraitProgress {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(progress.total == 0 ? "Opening your messages" : progress.done == progress.total ? "Writing your portrait" : "Read \(progress.done) of \(progress.total) parts")
+                        .font(BistType.small).foregroundColor(muted)
+                    Spacer()
+                    KitAction("Cancel") { projects.cancelPortrait() }
+                }
+            } else {
+                KitAction(projects.settings.personality == nil ? "Read my messages" : "Read again", symbol: "person.text.rectangle") { projects.writePortrait() }
+                    .disabled(access?.messages != .ready && access?.weChat != .ready)
+            }
+            if let error = projects.portraitError {
+                Text(error).font(BistType.small).foregroundColor(danger).fixedSize(horizontal: false, vertical: true)
+            }
+            if let portrait = projects.settings.personality {
+                TextEditor(text: $text).font(BistType.body).scrollContentBackground(.hidden).bistTextEntry()
+                    .frame(height: 220).padding(8).background(ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .accessibilityLabel("Your personality")
+                Text(caption(portrait)).font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+                KitAction("Delete portrait", symbol: "trash") { projects.updateSettings { $0.personality = nil } }
+            }
+        }
+        .onAppear { text = projects.settings.personality?.text ?? "" }
+        .onChange(of: projects.settings.personality?.generatedAt) { text = projects.settings.personality?.text ?? "" }
+        .onChange(of: text) {
+            guard projects.settings.personality != nil else { return }
+            projects.updateSettings { $0.personality?.text = String(text.prefix(12_000)) }
+        }
+        .task { access = await projects.intelligence.history(false) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { access = await projects.intelligence.history(false) }
+        }
+    }
+
+    private func source(_ title: String, detail: String, ready: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: ready ? "checkmark.circle.fill" : "circle").font(.system(size: 11)).foregroundColor(ready ? accent : muted)
+            Text(title).font(BistType.label)
+            Text(detail).font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
+    }
+    private var messagesDetail: String {
+        switch access?.messages {
+        case .ready: return "Ready"
+        case .needsPermission: return "Needs Full Disk Access"
+        case .missing, .locked: return "No messages on this Mac"
+        case nil: return "Checking…"
+        }
+    }
+    private var weChatDetail: String {
+        switch access?.weChat {
+        case .ready: return "From your iPhone backup, \(access?.weChatBackup?.formatted(date: .abbreviated, time: .omitted) ?? "")"
+        case .needsPermission: return "Needs Full Disk Access"
+        case .missing: return "Needs an iPhone backup on this Mac"
+        case .locked: return "Your iPhone backup is encrypted"
+        case nil: return "Checking…"
+        }
+    }
+    private func caption(_ portrait: Personality) -> String {
+        let span = [portrait.from, portrait.to].compactMap { $0?.formatted(.dateTime.month().year()) }.joined(separator: " to ")
+        return "From \(portrait.messages.formatted()) messages\(portrait.weChat > 0 ? ", WeChat included" : ""), \(span). \(portrait.gaps.isEmpty ? "" : portrait.gaps + ". ")Edit anything that’s wrong. Learning and briefs use this, and reading again replaces it."
     }
 }
 

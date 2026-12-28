@@ -15,6 +15,9 @@ struct ProjectStoreTests {
         var briefFails = false
         var reading: (() async -> Void)?
         var filing: (() async -> Void)?
+        var history = MessageHistory()
+        var parts: [String] = []
+        var observing: ((Int) throws -> Void)?
     }
     struct Offline: Error {}
 
@@ -46,7 +49,16 @@ struct ProjectStoreTests {
                 },
                 read: { kinds, _, _, _ in calls.read.append(kinds); await calls.reading?(); return [] },
                 availability: { _ in .ready("") },
-                isInstalled: { _ in calls.installed })
+                isInstalled: { _ in calls.installed },
+                history: { _ in await MainActor.run { calls.history } },
+                observe: { _, part in
+                    try await MainActor.run {
+                        calls.parts.append(part)
+                        try calls.observing?(calls.parts.count)
+                        return [String(part.prefix(20))]
+                    }
+                },
+                portrait: { _, notes in "You write in order.\n\n" + notes.joined(separator: " ") })
         }
         func task(_ store: AppStore, _ title: String) -> TaskItem { store.tasks.first { $0.title == title }! }
 
@@ -368,6 +380,31 @@ struct ProjectStoreTests {
         let filed = clock.measure { big.fileLocally() }
         print("4000 tasks, 400 sessions. Counting \(counted), filing \(filed)")
         expect(counted < .milliseconds(400), "Counting thousands of tasks stays quick")
+
+        // Personality
+        let meFolder = try folder("personality")
+        let meCalls = Calls()
+        let me = ProjectStore(store: AppStore(directory: meFolder), intelligence: pretend(meCalls))
+        await me.runPortrait()
+        expect(me.settings.personality == nil && me.portraitError != nil && meCalls.parts.isEmpty, "Too few messages never reach the engine")
+        meCalls.history.messages = .ready
+        meCalls.history.packed = 3
+        meCalls.history.lines = (0..<6000).map { .init(text: String(format: "message number %05d", $0), date: Date(timeIntervalSince1970: Double($0) * 86_400), weChat: $0 % 2 == 0) }
+        await me.runPortrait()
+        let portrait = me.settings.personality
+        expect(me.portraitError == nil && portrait?.messages == 6000 && meCalls.parts.count > 2, "Every message is read")
+        let order = portrait!.text.components(separatedBy: "message number ").dropFirst().compactMap { Int($0.prefix(5)) }
+        expect(order.count > 2 && order == order.sorted(), "Parts read at once still arrive in time order")
+        expect(portrait!.gaps.contains("3 WeChat"), "Unreadable messages are admitted")
+        meCalls.parts = []
+        meCalls.observing = { _ in throw ProjectEngineError.usageLimit }
+        await me.runPortrait()
+        expect(me.portraitError != nil && me.settings.personality == portrait && meCalls.parts.count <= 3, "A usage limit stops early and keeps the old portrait")
+        meCalls.observing = nil
+        me.updateSettings { $0.personality?.text = String(repeating: "Direct. ", count: 300) }
+        me.flush()
+        let reopened = ProjectStore(store: AppStore(directory: meFolder), intelligence: pretend(Calls()))
+        expect(reopened.settings.personality?.text.hasPrefix("Direct.") == true, "An edited portrait survives a restart")
         print("PASS: \(checks) project store checks")
     }
 }

@@ -134,6 +134,32 @@ struct ProjectEngine: Sendable {
                             suggestedTasks: strings(report.suggestedTasks, 5), suggestedMilestones: strings(report.suggestedMilestones, 5), generatedAt: Date(), engine: kind)
     }
 
+    /// One part of the person's own messages, turned into short observations.
+    func observe(_ part: String) async throws -> [String] {
+        struct Notes: Decodable { let observations: [String] }
+        let notes: Notes = try await request("""
+        Each line is one message the same person sent, in time order. List up to 15 observations about how they think, decide, joke, comfort, argue and write, what they care about, and which languages they use where. Prefer patterns that repeat. Add a short paraphrased example. \(Self.portraitLimits)
+        """, data: ["messages": try encode(clean(part, MessageHistory.partSize + 2000))], schema: .object(["observations": .array(.text)]), fast: true)
+        return strings(notes.observations, 15, 400)
+    }
+
+    /// Everything observed, in time order, becomes one portrait.
+    func portrait(_ notes: [String]) async throws -> String {
+        struct Portrait: Decodable {
+            struct Section: Decodable { let title, detail: String }
+            let summary: String
+            let sections: [Section]
+        }
+        let result: Portrait = try await request("""
+        These observations come from one person's own messages, oldest first. Write a portrait of them in second person, honest and specific, including habits that get in their way. No hype, flattery, colons or em dashes. Give a summary of at most three sentences, then four to seven sections of two to four sentences, such as how you talk, how you decide, what you care about, how you treat people, how you work, how you have changed. Drop anything seen only once or contradicted. Say when evidence is thin. \(Self.portraitLimits)
+        """, data: ["observations": try encode(strings(notes, 400, 400))], schema: .object([
+            "summary": .text, "sections": .array(.object(["title": .text, "detail": .text]))]))
+        let summary = clean(result.summary, 700)
+        guard !summary.isEmpty else { throw ProjectEngineError.badOutput }
+        return ([summary] + result.sections.prefix(7).map { clean($0.title, 60) + "\n" + clean($0.detail, 800) }).joined(separator: "\n\n")
+    }
+    private static let portraitLimits = "Never diagnose. Leave out health, sexuality, religion, politics, money details, addresses and other people's names or secrets."
+
     private func clean(_ value: String, _ limit: Int) -> String {
         let text = ProjectContextReader.redact(String(value.prefix(limit + 100)))
         return String(text.prefix(limit)).trimmingCharacters(in: .whitespacesAndNewlines)

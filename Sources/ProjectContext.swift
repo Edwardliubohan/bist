@@ -7,7 +7,6 @@ struct ProjectContextReader: Sendable {
     private let claude: URL
     private let codex: URL
     private let messages: URL
-    private let notifications: URL
     private let summaries: URL
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -17,7 +16,6 @@ struct ProjectContextReader: Sendable {
         claude = environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".claude")
         codex = environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
         messages = home.appendingPathComponent("Library/Messages/chat.db")
-        notifications = home.appendingPathComponent("Library/Group Containers/group.com.apple.usernoted/db2/db")
         summaries = home.appendingPathComponent(".claude-mem/claude-mem.db")
     }
 
@@ -25,16 +23,9 @@ struct ProjectContextReader: Sendable {
         let paths: [URL]
         switch kind {
         case .messages:
-            return query(messages, "SELECT date FROM message LIMIT 0") { _ in } ? .ready("Last 30 days") : .needsPermission("Allow Full Disk Access for Messages")
-        case .weChat:
-            // WeChat encrypts its own history. macOS keeps the notifications it showed.
-            var seen = false
-            guard query(notifications, "\(Self.weChatRows) LIMIT 1", row: { _ in seen = true }) else {
-                return .needsPermission("Allow Full Disk Access for WeChat notifications")
-            }
-            return .ready(seen ? "Only messages still in Notification Center" : "No WeChat messages in Notification Center right now")
+            return Self.query(messages, "SELECT date FROM message LIMIT 0") { _ in } ? .ready("Last 30 days") : .needsPermission("Allow Full Disk Access for Messages")
         case .claudeMem:
-            return query(summaries, "SELECT project FROM session_summaries LIMIT 0") { _ in } ? .ready("Session summaries") : .unavailable("No session summaries")
+            return Self.query(summaries, "SELECT project FROM session_summaries LIMIT 0") { _ in } ? .ready("Session summaries") : .unavailable("No session summaries")
         case .claudeMemory: paths = [claude.appendingPathComponent("projects")]
         case .codexMemory: paths = [codex.appendingPathComponent("memories")]
         case .sessions:
@@ -88,7 +79,7 @@ struct ProjectContextReader: Sendable {
             }
         }
         if kinds.contains(.claudeMem) {
-            query(summaries, """
+            Self.query(summaries, """
             SELECT substr(project,1,160), substr(request,1,1000), substr(learned,1,1000),
                    substr(completed,1,1000), substr(next_steps,1,1000), created_at_epoch
             FROM session_summaries ORDER BY rowid DESC LIMIT 250
@@ -101,7 +92,7 @@ struct ProjectContextReader: Sendable {
         }
         if kinds.contains(.messages) {
             let cutoff = max(since ?? .distantPast, Date().addingTimeInterval(-30 * 86400))
-            query(messages, """
+            Self.query(messages, """
             SELECT substr(text,1,4096), CASE WHEN text IS NULL THEN substr(attributedBody,1,32768) END, date
             FROM message ORDER BY rowid DESC LIMIT 500
             """) { statement in
@@ -114,16 +105,6 @@ struct ProjectContextReader: Sendable {
                 }
                 guard !Self.isCode(body) else { return }
                 add(.messages, "Messages", body, date)
-            }
-        }
-        if kinds.contains(.weChat) {
-            let cutoff = max(since ?? .distantPast, Date().addingTimeInterval(-30 * 86400))
-            query(notifications, "\(Self.weChatRows) ORDER BY r.rec_id DESC LIMIT 500") { statement in
-                guard let blob = sqlite3_column_blob(statement, 0),
-                      let note = Self.notification(Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 0)))) else { return }
-                let date = Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 1))
-                guard date >= cutoff, !Self.isCode(note.body) else { return }
-                add(.weChat, note.title.isEmpty ? "WeChat" : "WeChat, \(note.title)", note.body, date)
             }
         }
         return rows.sorted { left, right in
@@ -150,11 +131,15 @@ struct ProjectContextReader: Sendable {
         return values.sorted { $0.1 > $1.1 }
     }
 
+    /// `immutable` is for files nothing else writes, such as a backup. SQLite
+    /// then leaves no helper files beside them.
     @discardableResult
-    private func query(_ file: URL, _ sql: String, row: (OpaquePointer) -> Void) -> Bool {
+    static func query(_ file: URL, _ sql: String, immutable: Bool = false, row: (OpaquePointer) -> Void) -> Bool {
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
-        guard sqlite3_open_v2(file.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return false }
+        let name = immutable ? file.absoluteString + "?immutable=1" : file.path
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | (immutable ? SQLITE_OPEN_URI : 0)
+        guard sqlite3_open_v2(name, &database, flags, nil) == SQLITE_OK else { return false }
         sqlite3_busy_timeout(database, 120)
         var cursor: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &cursor, nil) == SQLITE_OK, let cursor else { return false }
@@ -164,23 +149,11 @@ struct ProjectContextReader: Sendable {
         return status == SQLITE_DONE
     }
 
-    private static func string(_ statement: OpaquePointer, _ column: Int32) -> String {
+    static func string(_ statement: OpaquePointer, _ column: Int32) -> String {
         sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
     }
 
-    private static let weChatRows = """
-    SELECT r.data, r.delivered_date FROM record r JOIN app a ON a.app_id = r.app_id
-    WHERE lower(a.identifier) = 'com.tencent.xinwechat' AND length(r.data) < 262144
-    """
-    /// The chat it came from and the words macOS showed.
-    private static func notification(_ data: Data) -> (title: String, body: String)? {
-        guard let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let request = root["req"] as? [String: Any], let body = request["body"] as? String else { return nil }
-        let title = [request["titl"], request["subt"]].compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: ", ")
-        return (title, body)
-    }
-
-    private static func attributed(_ data: Data) -> String? {
+    static func attributed(_ data: Data) -> String? {
         guard let name = data.range(of: Data("NSString".utf8)),
               let marker = data.range(of: Data([0x2b]), in: name.upperBound..<min(data.count, name.upperBound + 16)),
               marker.upperBound < data.count else { return nil }
@@ -197,7 +170,7 @@ struct ProjectContextReader: Sendable {
     }
 
     private static let code = #"(?i)(?:verification|security|login|one[- ]time|passcode|otp|code|验证码|动态码)"#
-    private static func isCode(_ body: String) -> Bool {
+    static func isCode(_ body: String) -> Bool {
         body.range(of: #"^\s*[0-9 -]{4,12}\s*$"#, options: .regularExpression) != nil ||
             (body.count < 220 && body.range(of: code, options: .regularExpression) != nil && body.range(of: #"\d{3,}"#, options: .regularExpression) != nil)
     }

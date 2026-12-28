@@ -80,7 +80,7 @@ struct ProjectSignal: Codable, Equatable, Hashable {
 }
 
 enum ContextSourceKind: String, Codable, CaseIterable, Identifiable {
-    case tasks, sessions, claudeMemory, codexMemory, claudeMem, email, messages, weChat, personal
+    case tasks, sessions, claudeMemory, codexMemory, claudeMem, email, messages, personal
     var id: String { rawValue }
 }
 

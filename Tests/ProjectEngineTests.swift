@@ -69,6 +69,12 @@ struct ProjectEngineTests {
             assert option('--model' if claude else '-m') == ('haiku' if claude else 'gpt-6-luna')
             result = dict(results=[dict(itemID='one',projectID='11111111-1111-1111-1111-111111111111',confidence=1.2,reason='one two three four five six seven')])
             if 'extra-field' in prompt: result['junk'] = 1
+        elif 'observations' in schema['properties']:
+            assert option('--model' if claude else '-m') == ('haiku' if claude else 'gpt-6-luna')
+            result = dict(observations=['You joke synthetic']*20)
+        elif 'sections' in schema['properties']:
+            assert 'You joke' in prompt and 'Never diagnose' in prompt
+            result = dict(summary='You joke.',sections=[dict(title='How you talk',detail='Short.')]*9)
         elif 'proposals' in schema['properties']:
             result = dict(proposals=[dict(existingID=None,name='Synthetic',symbol='book',color='blue',goal='read',aliases=[],folders=[],reason='books')])
         else:
@@ -94,6 +100,10 @@ struct ProjectEngineTests {
             let brief = try await engine.brief(for: project, note: "", openTasks: [], recentlyDone: [], context: [], includeEmail: true)
             precondition(brief.engine == kind && brief.suggestedTasks.count <= 5)
             precondition(!brief.summary.contains("Third"))
+            let notes = try await engine.observe("synthetic sk-1234567890123456789")
+            precondition(!notes.isEmpty && notes.count <= 15)
+            let portrait = try await engine.portrait(notes)
+            precondition(portrait.hasPrefix("You joke.\n\nHow you talk\nShort.") && portrait.components(separatedBy: "How you talk").count == 8)
             let strangers = try await engine.file([item("unknown")], projects: [ProjectDescriptor(id: UUID(), name: "other")])
             precondition(strangers.isEmpty, "An answer naming an unknown project is dropped, not trusted")
             for title in ["extra-field", "unsigned"] {
