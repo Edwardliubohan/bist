@@ -42,7 +42,7 @@ private struct TaskDragGripShape: Shape {
 /// Keep hidden rows in layout so the scroll extent follows every animation frame.
 /// Removal transitions only retain drawing and let AppKit clamp scrolling early.
 struct TaskRowReveal: AnimatableModifier {
-    static let height: CGFloat = 30
+    static let height: CGFloat = 34
     var progress: CGFloat
     var animatableData: CGFloat {
         get { progress }
@@ -87,11 +87,11 @@ struct TaskRowDropDelegate: DropDelegate {
     }
     private func rowPlacement(_ info: DropInfo) -> TaskPlacement {
         guard let rowID else { return .list(horizon) }
-        if info.location.y < 7 { return .before(rowID) }
-        if info.location.y > 23 { return .after(rowID) }
+        if info.location.y < 8 { return .before(rowID) }
+        if info.location.y > 26 { return .after(rowID) }
         // A top-level task can't nest, so the whole row reorders it instead.
         if let id = drag.taskID, store.tasks.first(where: { $0.id == id })?.parentID == nil {
-            return info.location.y < 15 ? .before(rowID) : .after(rowID)
+            return info.location.y < 17 ? .before(rowID) : .after(rowID)
         }
         return .inside(rowID)
     }

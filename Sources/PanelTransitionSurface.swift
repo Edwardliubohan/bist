@@ -11,8 +11,8 @@ final class PanelTransitionSurface: NSView {
     private(set) var tintOpacity: Double = 1
     private(set) var isGlassEnabled = false
     private let content = NSView()
-    private let clip = CAShapeLayer()
-    private let backdropClip = CAShapeLayer()
+    private let clip = CALayer()
+    private let backdropClip = CALayer()
     private let border = CAShapeLayer()
     private var modelRect = CGRect.zero
     private var flight: (from: CGRect, to: CGRect, start: CFTimeInterval, duration: TimeInterval)?
@@ -30,6 +30,11 @@ final class PanelTransitionSurface: NSView {
         content.layer?.cornerRadius = CornerLayout.cornerRadius
         content.layer?.masksToBounds = true
         content.autoresizingMask = [.width, .height]
+        for mask in [clip, backdropClip] {
+            mask.anchorPoint = CGPoint(x: 1, y: 1)
+            mask.backgroundColor = NSColor.black.cgColor
+            mask.cornerRadius = CornerLayout.cornerRadius
+        }
         border.fillColor = NSColor.clear.cgColor
         border.lineWidth = 1
         // Keep the backdrop outside NSHostingView's compositing hierarchy so it
@@ -85,7 +90,7 @@ final class PanelTransitionSurface: NSView {
 
     var presentationRect: CGRect {
         guard let flight else { return modelRect }
-        if let path = clip.presentation()?.path { return path.boundingBoxOfPath }
+        if let frame = clip.presentation()?.frame { return frame }
         // Hidden panels and same-run-loop reversals may not yet have a
         // presentation layer. The identical curve supplies a safe fallback.
         return PanelMotion.frame(from: flight.from, to: flight.to,
@@ -95,7 +100,7 @@ final class PanelTransitionSurface: NSView {
     #if BIST_TESTING
     var nativeBackdrop: NSVisualEffectView { material }
     var nativeTint: CGColor? { tint.layer?.backgroundColor }
-    var hasAnimatedPresentation: Bool { clip.presentation()?.path != nil && clip.animation(forKey: "panel.clip") != nil }
+    var hasAnimatedPresentation: Bool { clip.presentation() != nil && clip.animation(forKey: "panel.bounds") != nil }
     #endif
 
     private func contentFrame(for rect: CGRect) -> CGRect {
@@ -120,20 +125,17 @@ final class PanelTransitionSurface: NSView {
         modelRect = rect
         content.frame = bounds
         material.frame = bounds
-        backdropClip.frame = bounds
-        // At rest, use AppKit's native rounded clipping directly. Custom
-        // shape masks are needed only while the visible outline is changing.
+        backdropClip.frame = rect
         let atRest = rect == bounds
         content.layer?.cornerRadius = atRest ? CornerLayout.cornerRadius : 0
         content.layer?.masksToBounds = atRest
         content.layer?.mask = atRest ? nil : clip
+        material.layer?.cornerRadius = atRest ? CornerLayout.cornerRadius : 0
         material.layer?.mask = atRest ? nil : backdropClip
         tint.frame = bounds
-        clip.frame = bounds
+        clip.frame = rect
         border.frame = bounds
         host.frame = contentFrame(for: rect)
-        clip.path = path(rect)
-        backdropClip.path = path(rect)
         border.path = borderPath(rect)
         CATransaction.commit()
         host.layoutSubtreeIfNeeded()
@@ -153,10 +155,9 @@ final class PanelTransitionSurface: NSView {
         content.layer?.cornerRadius = 0
         content.layer?.masksToBounds = false
         content.layer?.mask = clip
+        material.layer?.cornerRadius = 0
         material.layer?.mask = backdropClip
         host.frame = contentFrame(for: target)
-        clip.path = path(target)
-        backdropClip.path = path(target)
         border.path = borderPath(target)
         let curve = PanelMotion.curve
         let timing = CAMediaTimingFunction(controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
@@ -166,8 +167,15 @@ final class PanelTransitionSurface: NSView {
             animation.duration = duration; animation.timingFunction = timing
             layer.add(animation, forKey: key)
         }
-        animate(clip, keyPath: "path", from: path(start), to: path(target), key: "panel.clip")
-        animate(backdropClip, keyPath: "path", from: path(start), to: path(target), key: "panel.backdrop")
+        for mask in [clip, backdropClip] {
+            let startPosition = mask.position
+            let startBounds = mask.bounds
+            mask.frame = target
+            animate(mask, keyPath: "bounds", from: NSValue(rect: startBounds), to: NSValue(rect: mask.bounds), key: "panel.bounds")
+            if startPosition != mask.position {
+                animate(mask, keyPath: "position", from: NSValue(point: startPosition), to: NSValue(point: mask.position), key: "panel.position")
+            }
+        }
         animate(border, keyPath: "path", from: borderPath(start), to: borderPath(target), key: "panel.border")
         if oldPosition != host.layer!.position {
             animate(host.layer!, keyPath: "position", from: NSValue(point: oldPosition),

@@ -22,7 +22,7 @@ struct AgentResultsView: View {
             Text("Review agent results").font(.system(size: 18, weight: .medium))
             Text("Local submissions need your review. No live adapter is connected; a submitted file does not prove completion.")
                 .font(.system(size: 11)).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
-            if let error { Text(error).font(.system(size: 11)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
+            if let error { Text(error).font(.system(size: 11)).foregroundColor(danger).fixedSize(horizontal: false, vertical: true) }
             if !loaded { ProgressView().controlSize(.small) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -59,7 +59,7 @@ struct AgentResultsView: View {
             }
             Text("Submitted observation: \(result.observedAt.formatted(date: .abbreviated, time: .shortened))")
                 .font(.system(size: 9)).foregroundColor(muted)
-            if let mismatch { Text(mismatch).font(.system(size: 10)).foregroundColor(.red) }
+            if let mismatch { Text(mismatch).font(.system(size: 10)).foregroundColor(danger) }
             if alreadyReviewed {
                 Text("This exact result is already reviewed.").font(.system(size: 10)).foregroundColor(muted)
                 BistButton("Remove queued copy") { removeReviewedCopy(result) }

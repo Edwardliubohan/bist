@@ -75,6 +75,11 @@ struct PanelLifecycleTests {
         expect(!delegate.state.isTransitioning && delegate.panel.frame == open, "Opening finishes exactly and re-enables input")
 
         set(false)
+        expect(surface.superview?.layer?.cornerRadius == 0, "The resized window must not clip the rounded edge twice")
+        let closingMasks = surface.subviews.compactMap { $0.layer?.mask }
+        expect(closingMasks.count == 2 && closingMasks.allSatisfy {
+            $0.cornerRadius == CornerLayout.cornerRadius && $0.frame.size == compact.size
+        }, "Closing clips must match the settled native corners and compact bounds")
         pump(0.04)
         let closingStage = delegate.panel.frame
         let closingGeneration = delegate.transitionGeneration
@@ -155,13 +160,14 @@ struct PanelLifecycleTests {
         // displays. The bottom-left scenario below covers deliberate clamping.
         let fitted = CornerLayout.frame(expanded: true, visibleFrame: bounds)
         delegate.compactOrigin = CGPoint(
-            x: fitted.maxX - CornerLayout.compactSize.width - 8.23828125,
-            y: fitted.maxY - CornerLayout.compactSize.height - 0.9296875)
+            x: fitted.maxX - CornerLayout.compactSize.width - 8.5,
+            y: fitted.maxY - CornerLayout.compactSize.height - 1.5)
         set(false, animated: false)
         let scale = NSScreen.main!.backingScaleFactor
         expect((delegate.panel.frame.minX * scale).rounded() == delegate.panel.frame.minX * scale, "Compact x uses physical pixels")
         expect((delegate.panel.frame.minY * scale).rounded() == delegate.panel.frame.minY * scale, "Compact y uses physical pixels")
         let compactFixture = delegate.panel.frame
+        expect(delegate.compactOrigin == compactFixture.origin, "The saved anchor must agree with AppKit at half-point positions")
         let defaultCompact = CornerLayout.frame(expanded: false, visibleFrame: bounds)
         expect(compactFixture.minX != defaultCompact.minX && compactFixture.minY != defaultCompact.minY,
                "Fractional pinning fixture must exercise both custom anchor coordinates")
@@ -212,6 +218,7 @@ struct PanelLifecycleTests {
         expect(bounds.contains(delegate.panel.frame), "Edge expansion stays on screen")
         set(false); pump(0.35)
         expect(delegate.panel.frame == displacedCompact, "Edge collapse returns to the chosen compact position")
+        expect(surface.superview?.layer?.cornerRadius == 0, "Compact corners must use the same single clip after resizing")
         expect(surface.presentationRect == surface.bounds, "Settled mask exactly matches the native window")
         expect(host.frame.size == open.size, "Even clamped transitions retain final content size")
 

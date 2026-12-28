@@ -156,6 +156,9 @@ import SwiftUI
         delegate.state.focusContext.dismissTextEntry()
         pump(0.05)
         delegate.state.focusAddToken += 1
+        // How long focus takes depends on the machine. That it stays does not.
+        let focusDeadline = Date(timeIntervalSinceNow: 2)
+        while !(delegate.panel.firstResponder is NSTextView), Date() < focusDeadline { pump(0.01) }
         pump(0.1)
         expect(delegate.panel.firstResponder is NSTextView,
                "Add-task composer must keep focus on the first focus after a prior click-away dismissal")

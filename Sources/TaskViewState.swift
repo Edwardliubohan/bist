@@ -183,6 +183,14 @@ struct InspectorText: Equatable {
     }
 }
 
+extension InspectorText {
+    var normalized: InspectorText {
+        func clean(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return InspectorText(title: clean(title), nextAction: clean(nextAction), notes: clean(notes), source: clean(source),
+                             sourceURL: clean(sourceURL), agentHelpRequested: agentHelpRequested)
+    }
+}
+
 /// A task's unsaved text lives beyond the inspector's view lifetime. Model-only
 /// organization changes do not reset it; conflicting text never overwrites it.
 final class TaskInspectorDraft: ObservableObject {
@@ -211,11 +219,12 @@ final class TaskInspectorDraft: ObservableObject {
         agentHelpRequested = initial.agentHelpRequested
         subtaskCreation = TaskCreationDraft(parentID: task.id)
     }
-    private var text: InspectorText {
+    var text: InspectorText {
         InspectorText(title: title, nextAction: nextAction, notes: notes, source: source, sourceURL: sourceURL,
                       agentHelpRequested: agentHelpRequested)
     }
-    var isDirty: Bool { text != baseline }
+    /// Trailing spaces while typing are not a change worth saving.
+    var isDirty: Bool { text.normalized != baseline.normalized }
     func reconcile(with task: TaskItem) {
         let latest = InspectorText(task: task)
         guard latest != baseline else { incoming = nil; return }
@@ -223,6 +232,7 @@ final class TaskInspectorDraft: ObservableObject {
         else { incoming = latest }
     }
     func acceptedSave(_ task: TaskItem) { load(InspectorText(task: task)) }
+    fileprivate func rebase(_ value: InspectorText) { baseline = value; incoming = nil }
     func useLatest() { if let incoming { load(incoming) } }
     func keepDraft() { if let incoming { baseline = incoming; self.incoming = nil } }
     private func load(_ value: InspectorText) {
@@ -245,6 +255,31 @@ final class TaskInspectorDraft: ObservableObject {
     }
 }
 
+extension TaskInspectorDraft {
+    /// Saves without touching what is on screen, so the caret never moves.
+    @MainActor
+    @discardableResult func autosave(to store: AppStore, taskID: UUID) -> Bool {
+        guard let task = store.tasks.first(where: { $0.id == taskID }) else { return false }
+        guard isDirty else { return true }
+        let typed = text
+        reconcile(with: task)
+        guard incoming == nil else { return false }
+        // A half-typed link or an empty title waits. Everything else still saves.
+        var ready = typed
+        if typed.normalized.title.isEmpty { ready.title = task.title }
+        let link = typed.normalized.sourceURL
+        if !link.isEmpty, AppStore.safeURL(link) == nil { ready.sourceURL = task.sourceURL ?? "" }
+        if ready.normalized != InspectorText(task: task).normalized {
+            let url = ready.normalized.sourceURL
+            guard store.updateTask(id: taskID, title: ready.title, notes: ready.notes, nextAction: ready.nextAction,
+                                   source: ready.source, sourceURL: url.isEmpty ? nil : url,
+                                   agentHelpRequested: ready.agentHelpRequested) else { return false }
+        }
+        if let saved = store.tasks.first(where: { $0.id == taskID }) { rebase(InspectorText(task: saved)) }
+        return !isDirty
+    }
+}
+
 final class TaskInspectorDrafts: ObservableObject {
     private var drafts: [UUID: TaskInspectorDraft] = [:]
     private var deletedDraftIDs: [UUID] = []
@@ -263,6 +298,15 @@ final class TaskInspectorDrafts: ObservableObject {
         let draft = TaskInspectorDraft(task: task)
         drafts[task.id] = draft
         return draft
+    }
+    /// Saves everything typed so far. False when some text still can't be saved.
+    @MainActor func saveAll(to store: AppStore) -> Bool {
+        let live = Set(store.tasks.map(\.id))
+        var complete = true
+        for (id, draft) in drafts where live.contains(id) && draft.isDirty {
+            complete = draft.autosave(to: store, taskID: id) && complete
+        }
+        return complete
     }
     func retainTasks(ids: Set<UUID>, undoableIDs: @autoclosure () -> Set<UUID>? = nil) {
         if drafts.keys.allSatisfy(ids.contains) {

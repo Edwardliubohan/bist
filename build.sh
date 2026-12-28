@@ -44,5 +44,7 @@ info['BistSupabaseURL'] = os.environ.get('BIST_SUPABASE_URL', '')
 info['BistSupabasePublishableKey'] = os.environ.get('BIST_SUPABASE_PUBLISHABLE_KEY', '')
 p.write_bytes(plistlib.dumps(info, sort_keys=False))
 PYTHON
-codesign --force --sign - build/bist.app
+# An ad hoc signature changes with every build, and macOS forgets Full Disk
+# Access with it. A named certificate keeps the permission across updates.
+codesign --force --sign "${BIST_SIGN_IDENTITY:--}" build/bist.app
 printf 'Built %s/build/bist.app\n' "$PWD"

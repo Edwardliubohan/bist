@@ -8,55 +8,54 @@ let fileManager = FileManager.default
 let iconset = output.appendingPathComponent("bist.iconset", isDirectory: true)
 try fileManager.createDirectory(at: iconset, withIntermediateDirectories: true)
 
-func markImage(pixels: Int, response: CGFloat = 0, background: CGColor? = nil) throws -> CGImage {
+let asset = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Assets/bist-mark.svg")
+let ribbon = NSImage(contentsOf: asset)!
+ribbon.cacheMode = .never
+
+func markImage(pixels: Int, background: CGColor? = nil, tile: Bool = false) throws -> CGImage {
     guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
           let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
                                   bytesPerRow: 0, space: colorSpace,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
         throw NSError(domain: "bist.icon", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not allocate icon renderer."])
     }
+    let side = CGFloat(pixels)
+    var bounds = CGRect(x: 0, y: 0, width: side, height: side)
     if let background {
         context.setFillColor(background)
-        context.fill(CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        context.fill(bounds)
     }
-    context.translateBy(x: 0, y: CGFloat(pixels))
-    context.scaleBy(x: CGFloat(pixels) / 24, y: -CGFloat(pixels) / 24)
-    let controlPoints: [CGPoint] = [
-        CGPoint(x: 8.25, y: 5.504809),
-        CGPoint(x: 10.570508, y: 4.165064),
-        CGPoint(x: 13.429492, y: 4.165064),
-        CGPoint(x: 15.75, y: 5.504809),
-        CGPoint(x: 18.070508, y: 6.844555),
-        CGPoint(x: 19.5, y: 9.320508),
-        CGPoint(x: 19.5, y: 12)
-    ]
-    let colors = [
-        CGColor(srgbRed: 255 / 255, green: 194 / 255, blue: 138 / 255, alpha: 1),
-        CGColor(srgbRed: 245 / 255, green: 138 / 255, blue: 61 / 255, alpha: 1),
-        CGColor(srgbRed: 201 / 255, green: 83 / 255, blue: 27 / 255, alpha: 1)
-    ]
-    let gradient = CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: [0, 0.5, 1])!
-    for index in 0..<2 {
-        func point(_ position: Int) -> CGPoint {
-            let source = controlPoints[position]
-            return index == 1 ? CGPoint(x: 24 - source.x, y: 24 - source.y) : source
-        }
+    if tile {
+        let inset = (side * 100 / 1024).rounded()
+        let frame = bounds.insetBy(dx: inset, dy: inset)
+        let radius = frame.width * 0.225
+        let outline = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
         context.saveGState()
-        context.translateBy(x: 12, y: 12)
-        context.rotate(by: (index == 0 ? response : -response) * .pi / 180)
-        context.translateBy(x: -12, y: -12)
-        context.move(to: point(0))
-        context.addCurve(to: point(3), control1: point(1), control2: point(2))
-        context.addCurve(to: point(6), control1: point(4), control2: point(5))
-        context.setLineWidth(4.5)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        context.replacePathWithStrokedPath()
-        context.clip()
-        context.drawLinearGradient(gradient, start: CGPoint(x: 4, y: 3), end: CGPoint(x: 20, y: 21),
-                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        context.setShadow(offset: CGSize(width: 0, height: -side * 0.012), blur: side * 0.024,
+                          color: CGColor(gray: 0, alpha: 0.27))
+        context.addPath(outline)
+        context.fillPath()
         context.restoreGState()
+        context.addPath(outline)
+        context.clip()
+        let graphite = CGGradient(colorsSpace: colorSpace, colors: [
+            CGColor(srgbRed: 48 / 255, green: 49 / 255, blue: 53 / 255, alpha: 1),
+            CGColor(srgbRed: 16 / 255, green: 17 / 255, blue: 20 / 255, alpha: 1)
+        ] as CFArray, locations: [0, 1])!
+        context.drawLinearGradient(graphite, start: CGPoint(x: frame.midX, y: frame.maxY),
+                                   end: CGPoint(x: frame.midX, y: frame.minY), options: [])
+        context.addPath(outline)
+        context.setStrokeColor(CGColor(gray: 1, alpha: 0.11))
+        context.setLineWidth(side / 220)
+        context.strokePath()
+        let margin = frame.width * (pixels <= 32 ? 0.065 : 0.11)
+        bounds = frame.insetBy(dx: margin, dy: margin)
     }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    ribbon.draw(in: bounds)
+    NSGraphicsContext.restoreGraphicsState()
     guard let image = context.makeImage() else {
         throw NSError(domain: "bist.icon", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not finish icon renderer."])
     }
@@ -73,18 +72,18 @@ func save(_ image: CGImage, to url: URL) throws {
 for points in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let suffix = scale == 2 ? "@2x" : ""
-        try save(markImage(pixels: points * scale), to: iconset.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
+        try save(markImage(pixels: points * scale, tile: true), to: iconset.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
     }
 }
 
-for pixels in [16, 24, 48] {
-    for (state, response): (String, CGFloat) in [("rest", 0), ("hover", 3), ("expanded", 0)] {
-        try save(markImage(pixels: pixels, response: response),
+for pixels in [16, 24, 25, 48, 50] {
+    for state in ["rest", "hover", "expanded"] {
+        try save(markImage(pixels: pixels),
                  to: output.appendingPathComponent("mark-\(pixels)-\(state).png"))
     }
     for (name, gray): (String, CGFloat) in [("light", 0.96), ("dark", 0.10)] {
-        for (state, response): (String, CGFloat) in [("rest", 0), ("hover", 3), ("expanded", 0)] {
-            try save(markImage(pixels: pixels, response: response, background: CGColor(gray: gray, alpha: 1)),
+        for state in ["rest", "hover", "expanded"] {
+            try save(markImage(pixels: pixels, background: CGColor(gray: gray, alpha: 1)),
                      to: output.appendingPathComponent("mark-\(pixels)-\(name)-\(state).png"))
         }
     }
@@ -105,8 +104,8 @@ for (row, gray): (Int, CGFloat) in [(0, 0.96), (1, 0.10)] {
     sheet.fill(CGRect(x: 0, y: rowY, width: CGFloat(sheetWidth), height: 180))
     for (column, pixels) in [16, 24, 48].enumerated() {
         let x = CGFloat(column * 216)
-        for (stateIndex, response): (Int, CGFloat) in [(0, 0), (1, 3), (2, 0)] {
-            let image = try markImage(pixels: pixels, response: response)
+        for stateIndex in 0..<3 {
+            let image = try markImage(pixels: pixels)
             let center = x + CGFloat(stateIndex * 68) + 40
             sheet.draw(image, in: CGRect(x: center - CGFloat(pixels) / 2, y: rowY + 120,
                                         width: CGFloat(pixels), height: CGFloat(pixels)))
@@ -122,7 +121,7 @@ guard let destination = CGImageDestinationCreateWithURL(iconURL as CFURL, "com.a
 }
 for points in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
-        CGImageDestinationAddImage(destination, try markImage(pixels: points * scale),
+        CGImageDestinationAddImage(destination, try markImage(pixels: points * scale, tile: true),
                                   [kCGImagePropertyDPIWidth: 72 * scale,
                                    kCGImagePropertyDPIHeight: 72 * scale] as CFDictionary)
     }

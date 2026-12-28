@@ -29,7 +29,7 @@ struct PreviewTaskSelection<Element> {
 struct CornerLayout {
     static let cornerRadius: CGFloat = 16
     static let compactSize = CGSize(width: 48, height: 48)
-    static let expandedSize = CGSize(width: 360, height: 560)
+    static let expandedSize = CGSize(width: 680, height: 600)
     static let minimumExpandedSize = CGSize(width: 360, height: 320)
     static let edgeInset: CGFloat = 16
     static let compactHitInset: CGFloat = 2
@@ -40,11 +40,9 @@ struct CornerLayout {
 
     /// Round once while positioning/dragging, never as opening begins. Native
     /// window-server and compositor coordinates then share the same pixel grid.
-    static func pixelAligned(_ frame: CGRect, scale: CGFloat) -> CGRect {
-        let scale = max(1, scale)
-        return CGRect(x: (frame.minX * scale).rounded() / scale,
-                      y: (frame.minY * scale).rounded() / scale,
-                      width: frame.width, height: frame.height)
+    static func windowAligned(_ frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX.rounded(), y: frame.minY.rounded(),
+               width: frame.width.rounded(), height: frame.height.rounded())
     }
 
     static func previewRegions(pointer: CGPoint, anchor: CGRect, preview: CGRect?) -> Set<HoverPreviewInteraction.Region> {

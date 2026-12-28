@@ -18,6 +18,10 @@ struct ChecklistPane: View {
     let focusRequest: Int
     let reducedMotion: Bool
     @ObservedObject var viewState: ChecklistViewState
+    /// The project this list is narrowed to, with everything that belongs in it.
+    var scope: TaskLabel? = nil
+    var members: Set<UUID>? = nil
+    var projects: ProjectStore? = nil
     @StateObject private var drag = TaskDragState()
     @State private var movingTask: TaskItem?
 
@@ -25,10 +29,7 @@ struct ChecklistPane: View {
         get { viewState.collapsedParents }
         nonmutating set { viewState.collapsedParents = newValue }
     }
-    private var showLabels: Bool {
-        get { viewState.showLabels }
-        nonmutating set { viewState.showLabels = newValue }
-    }
+    private var tasks: [TaskItem] { members.map { ids in store.tasks.filter { ids.contains($0.id) } } ?? store.tasks }
 
     var body: some View {
         TaskRetentionClock(tasks: store.tasks) { now in
@@ -37,54 +38,48 @@ struct ChecklistPane: View {
     }
 
     private func content(at now: Date) -> some View {
-        let baseChecklist = ActiveChecklist(tasks: store.tasks, collapsedParents: [], now: now)
+        let tasks = self.tasks
+        let baseChecklist = ActiveChecklist(tasks: tasks, collapsedParents: [], now: now)
         let shortRows = baseChecklist.entries(for: .shortTerm)
         let longRows = baseChecklist.entries(for: .longerTerm)
-        let visibleChecklist = collapsedParents.isEmpty ? baseChecklist : ActiveChecklist(tasks: store.tasks, collapsedParents: collapsedParents, now: now)
+        let visibleChecklist = collapsedParents.isEmpty ? baseChecklist : ActiveChecklist(tasks: tasks, collapsedParents: collapsedParents, now: now)
         let shortVisibleIDs = collapsedParents.isEmpty ? Set(shortRows.map(\.id)) : Set(visibleChecklist.entries(for: .shortTerm).map(\.id))
         let longVisibleIDs = collapsedParents.isEmpty ? Set(longRows.map(\.id)) : Set(visibleChecklist.entries(for: .longerTerm).map(\.id))
         let hierarchyValue = (shortRows + longRows).map { "\($0.id)-\($0.depth)" }
         return ZStack {
-            if showLabels {
-                TaskLabelManager(store: store) { showLabels = false }
-                    .transition(navigationTransition)
-            } else if viewState.showHistory {
-                TaskHistoryPane(store: store, now: now, openTask: openTask) { viewState.showHistory = false }
+            if viewState.showHistory {
+                TaskHistoryPane(store: store, members: members, now: now, openTask: openTask) { viewState.showHistory = false }
                     .transition(navigationTransition)
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
-                        if store.tasks.contains(where: \.isSample) {
-                            Text("Sample").font(.system(size: 8)).foregroundColor(accent)
-                        }
-                        PanelNavigationButton(title: "Past tasks", symbol: "clock.arrow.circlepath") { viewState.showHistory = true }
-                        PanelNavigationButton(title: "Tags", symbol: "tag") { showLabels = true }
+                        Text(scope?.name ?? "All tasks").font(BistType.title).lineLimit(1).accessibilityAddTraits(.isHeader)
+                        Text("\(tasks.filter { !$0.completed }.count)").font(BistType.label).monospacedDigit().foregroundColor(muted)
+                            .contentTransition(.numericText()).accessibilityLabel("\(tasks.filter { !$0.completed }.count) open")
+                        if tasks.contains(where: \.isSample) { Text("Sample").font(BistType.small).foregroundColor(accent) }
                         Spacer(minLength: 0)
-                    }.padding(.horizontal, 20).padding(.bottom, 7)
-                    HStack(spacing: 0) {
-                        Text("Me").frame(width: 26).padding(.leading, 16).accessibilityLabel("My completion column")
-                        Text("Task").padding(.leading, 22)
-                        Spacer()
-                        Text("Agent").frame(width: 32).accessibilityLabel("Agent completion column")
-                        Color.clear.frame(width: 22, height: 1)
-                    }.font(.system(size: 8, weight: .medium)).foregroundColor(muted).padding(.horizontal, 16).padding(.bottom, 5)
-                    Rectangle().fill(ink.opacity(0.07)).frame(height: 0.5).padding(.horizontal, 17)
+                        KitIconButton(symbol: "clock.arrow.circlepath", label: "Past tasks") { viewState.showHistory = true }
+                    }.padding(.leading, 24).padding(.trailing, 16).frame(height: 32).padding(.bottom, 4)
                     ScrollViewReader { scrollProxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
-                            if store.tasks.isEmpty {
+                            if tasks.isEmpty, let scope {
+                                Text("Nothing in \(scope.name) yet. Add a task below, or drag one here from Everything.")
+                                    .font(BistType.body).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, 9).padding(.vertical, 18)
+                            } else if tasks.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("Your next step, right here.").font(.system(size: 13, weight: .medium))
-                                    Text("Add a task below. Labels and subtasks keep the rest in order.").font(.system(size: 11)).foregroundColor(muted)
+                                    Text("Your next step, right here.").font(BistType.title)
+                                    Text("Add a task below. Projects and subtasks keep the rest in order.").font(BistType.body).foregroundColor(muted)
                                     BistButton("Try sample tasks") { _ = store.loadSamples() }
-                                        .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundColor(accent)
+                                        .buttonStyle(.plain).font(BistType.label).foregroundColor(accent)
                                 }.padding(.horizontal, 9).padding(.vertical, 22)
                             } else {
                                 section(.shortTerm, rows: shortRows, visibleIDs: shortVisibleIDs, scrollProxy: scrollProxy)
                                 section(.longerTerm, rows: longRows, visibleIDs: longVisibleIDs, scrollProxy: scrollProxy)
-                                if store.tasks.allSatisfy(\.completed) {
-                                    Text("All checked. Completed tasks move to Past tasks after 24 hours.")
-                                        .font(.system(size: 11)).foregroundColor(muted).padding(12)
+                                if tasks.allSatisfy(\.completed) {
+                                    Text(tasks.contains { !$0.isArchived(at: now) } ? "All done. Finished tasks move to Past tasks after a day." : "Nothing open\(scope.map { " in \($0.name)" } ?? ""). Add the next thing below.")
+                                        .font(BistType.body).foregroundColor(muted).padding(12)
                                 }
                             }
                         }
@@ -93,19 +88,13 @@ struct ChecklistPane: View {
                     }
                     }
                     TaskUndoLine(store: store).padding(.horizontal, 19).padding(.bottom, 7)
-                    TaskComposer(store: store, draft: viewState.creation) { parentID in
+                    TaskComposer(store: store, draft: viewState.creation, scope: scope) { parentID in
                         if let parentID { collapsedParents.remove(parentID) }
-                    }.padding(.horizontal, 17)
-                    HStack {
-                        Text("\(store.tasks.filter { !$0.completed }.count) open")
-                        Spacer()
-                        Text("On this Mac · No live sync")
-                    }.font(.system(size: 9)).foregroundColor(muted).padding(.horizontal, 21).padding(.top, 9).padding(.bottom, 15)
+                    }.padding(.horizontal, 16).padding(.bottom, 14)
                 }.transition(reducedMotion ? .opacity : .offset(x: -18).combined(with: .opacity))
             }
         }
         .clipped()
-        .animation(reducedMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.20), value: showLabels)
         .animation(reducedMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.20), value: viewState.showHistory)
         .popover(item: $movingTask) { task in
             TaskMovePicker(store: store, taskID: task.id) { movingTask = nil }
@@ -119,16 +108,16 @@ struct ChecklistPane: View {
         let inlineAnchor = inlineSubtaskAnchor(in: rows, visibleIDs: visibleIDs)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
-                Text(horizon.title).font(.system(size: 13, weight: .semibold))
-                Text("\(rows.filter { $0.depth == 0 }.count)").font(.system(size: 9)).foregroundColor(muted)
+                Text(horizon.title).font(.system(size: 12, weight: .semibold))
+                Text("\(rows.filter { $0.depth == 0 }.count)").font(BistType.small).monospacedDigit().foregroundColor(muted)
                 Spacer()
                 BistButton {
                     viewState.creation.parentID = nil
                     viewState.creation.horizon = horizon
                     viewState.creation.requestFocus()
-                } label: { Image(systemName: "plus").font(.system(size: 9)).frame(width: 23, height: 25) }
+                } label: { Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 28, height: 28).contentShape(Rectangle()) }
                     .buttonStyle(.plain).foregroundColor(muted).accessibilityLabel("Add task to \(horizon.title)")
-            }.padding(.horizontal, 6).padding(.top, 5).frame(height: 30)
+            }.padding(.leading, 8).padding(.top, 5).frame(height: 36)
                 .contentShape(Rectangle())
                 .background(drag.target == .list(horizon) ? accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .animation(TaskListMotion.feedback(reduced: reducedMotion), value: drag.target == .list(horizon))
@@ -176,8 +165,12 @@ struct ChecklistPane: View {
             default: return nil
             }
         }()
-        let rowLabels = ActiveChecklist.labels(for: entry.task, from: store.labels)
+        let allLabels = ActiveChecklist.labels(for: entry.task, from: store.labels)
+        let rowLabels = allLabels.filter { $0.id != scope?.id }
         ChecklistRow(entry: entry, labels: rowLabels,
+                     tint: (scope ?? allLabels.first)?.color.tint ?? accent,
+                     symbol: rowLabels.first.map { projects?.symbol($0) ?? "tag.fill" } ?? "tag.fill",
+                     filingReason: projects?.automaticFiling(entry.task)?.reason,
                      collapsed: collapsedParents.contains(entry.id), reducedMotion: reducedMotion,
                      agentMark: bobot.agentMark(for: entry.task),
                      dragProvider: { drag.provider(for: entry.id) },
@@ -224,7 +217,7 @@ struct ChecklistPane: View {
             if entry.hasChildren {
                 Button("Delete task and subtasks", role: .destructive) { _ = store.deleteTask(id: entry.id, includingSubtasks: true) }
             }
-            Menu("Tags") {
+            Menu("Project") {
                 ForEach(store.labels) { label in
                     Toggle(label.name, isOn: Binding(get: { entry.task.labelIDs.contains(label.id) }, set: { selected in
                         var ids = entry.task.labelIDs
@@ -232,8 +225,6 @@ struct ChecklistPane: View {
                         _ = store.setTaskLabels(id: entry.id, labelIDs: ids)
                     }))
                 }
-                Divider()
-                Button("Manage labels…") { showLabels = true }
             }
         }
     }
@@ -279,32 +270,33 @@ struct ChecklistPane: View {
 
     private func consumeFocusRequest() {
         guard viewState.consumeFocusRequest(focusRequest) else { return }
-        showLabels = false
         viewState.showHistory = false
         viewState.creation.requestFocus()
     }
 }
 
-private struct TaskComposer: View {
+struct TaskComposer: View {
     @EnvironmentObject private var bobot: BobotStore
     @ObservedObject var store: AppStore
     @ObservedObject var draft: TaskCreationDraft
+    var scope: TaskLabel? = nil
+    var showsParent = true
     var onCreated: (UUID?) -> Void = { _ in }
     @FocusState private var nameFocused: Bool
     @EnvironmentObject private var focusContext: BistFocusContext
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let parentID = draft.parentID {
+            if let parentID = draft.parentID, showsParent {
                 Label("Subtask of \(store.tasks.first(where: { $0.id == parentID })?.title ?? "task")", systemImage: "arrow.turn.down.right")
-                    .font(.system(size: 8)).foregroundColor(muted).lineLimit(1)
+                    .font(BistType.small).foregroundColor(muted).lineLimit(1)
             } else if draft.expanded && draft.horizon == .longerTerm {
-                Text("Longer term").font(.system(size: 8)).foregroundColor(muted)
+                Text("Longer term").font(BistType.small).foregroundColor(muted)
             }
             HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "plus").font(.system(size: 10)).foregroundColor(accent).frame(height: 25)
-                TextField(draft.parentID == nil ? "Add a task" : "Add a subtask", text: $draft.title, axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(1...3).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundColor(accent).frame(width: 18, height: 26)
+                TextField(draft.parentID == nil ? (scope.map { "Add to \($0.name)" } ?? "Add a task") : "Add a subtask", text: $draft.title, axis: .vertical)
+                    .textFieldStyle(.plain).font(BistType.body).lineLimit(1...3).fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5).onSubmit(submit)
                     .accessibilityLabel("Task name").bistTextEntry(focused: $nameFocused)
                 if draft.expanded {
@@ -316,7 +308,7 @@ private struct TaskComposer: View {
                     }.buttonStyle(.plain).foregroundColor(accent).help("Add task · Return").accessibilityLabel("Add task")
                         .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else {
-                    Text("⌘N").font(.system(size: 9)).foregroundColor(muted).frame(height: 25)
+                    Text("⌘N").font(BistType.small).foregroundColor(muted).frame(height: 25)
                     BistButton { draft.detailsExpanded = true } label: {
                         Image(systemName: "chevron.down").font(.system(size: 8)).frame(width: 23, height: 25)
                     }.buttonStyle(.plain).foregroundColor(muted).accessibilityLabel("Show optional task details")
@@ -343,15 +335,16 @@ private struct TaskComposer: View {
             }
             if let id = draft.pendingBobotTaskID {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Task saved. Bobot assignment needs retry.").font(.system(size: 10)).foregroundColor(.red)
+                    Text("Task saved. Bobot assignment needs retry.").font(.system(size: 10)).foregroundColor(danger)
                     BistButton("Retry Bobot assignment") {
                         if let task = store.tasks.first(where: { $0.id == id }), bobot.assign(task) { draft.pendingBobotTaskID = nil }
                     }.buttonStyle(.plain).foregroundColor(accent).font(.system(size: 11))
                 }
             }
-        }.padding(.horizontal, 9).padding(.vertical, 5)
-            .background(surfaceHighlight.opacity(0.22), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(nameFocused ? accent.opacity(0.5) : surfaceBorder.opacity(0.8), lineWidth: 0.8))
+        }.padding(.horizontal, 10).padding(.vertical, 6)
+            .background(surfaceHighlight.opacity(nameFocused ? 0.8 : 0.48), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(nameFocused ? accent.opacity(0.6) : ink.opacity(0.09), lineWidth: nameFocused ? 1.2 : 0.75))
+            .animation(.easeOut(duration: 0.14), value: nameFocused)
             .onChange(of: draft.expanded) {
                 if !draft.expanded { draft.detailsExpanded = false; draft.creatingLabel = false }
             }
@@ -369,6 +362,8 @@ private struct TaskComposer: View {
         draft.reconcileParent(tasks: store.tasks)
         let parent = draft.parentID
         let sendToBobot = draft.agentHelpRequested
+        // Added at the last moment, so leaving the project leaves the draft alone.
+        if parent == nil, let scope, !draft.labelIDs.contains(scope.id) { draft.labelIDs.append(scope.id) }
         if draft.submit(to: store) {
             if sendToBobot, let task = store.tasks.last, !bobot.assign(task) { draft.pendingBobotTaskID = task.id }
             onCreated(parent)
@@ -406,7 +401,7 @@ private struct AgentHelpToggle: View {
 
 /// A real popover owns dismissal and focus; option rows remain compact and use
 /// the same mouse/keyboard treatment as the rest of bist.
-private struct TaskTagPicker: View {
+struct TaskTagPicker: View {
     @EnvironmentObject private var focusContext: BistFocusContext
     @State private var presentationID = UUID()
     @ObservedObject var store: AppStore
@@ -423,17 +418,17 @@ private struct TaskTagPicker: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "tag").font(.system(size: 10))
-                Text(selected.isEmpty ? "Tag" : selected.map(\.name).joined(separator: ", ")).font(.system(size: 10)).lineLimit(1)
+                Text(selected.isEmpty ? "Project" : selected.map(\.name).joined(separator: ", ")).font(.system(size: 10)).lineLimit(1)
                     .truncationMode(.tail).frame(maxWidth: compact ? 55 : nil, alignment: .leading)
                 Image(systemName: "chevron.down").font(.system(size: 7, weight: .semibold))
             }.padding(.horizontal, compact ? 6 : 8).frame(width: compact ? 88 : nil, height: compact ? 23 : 25)
                 .background((selected.first?.color.tint ?? accent).opacity(0.10), in: Capsule())
         }.buttonStyle(.plain).foregroundColor(selected.first?.color.tint ?? muted)
-            .accessibilityLabel("Choose tags").accessibilityValue(selected.map(\.name).joined(separator: ", "))
+            .accessibilityLabel("Choose project").accessibilityValue(selected.map(\.name).joined(separator: ", "))
             .popover(isPresented: $presented, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Tags").font(.system(size: 12, weight: .semibold))
+                        Text("Project").font(.system(size: 12, weight: .semibold))
                         Spacer()
                         BistButton("Done") { presented = false }.buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundColor(accent)
                     }
@@ -446,7 +441,7 @@ private struct TaskTagPicker: View {
                                 } label: {
                                     HStack(spacing: 7) {
                                         Circle().fill(label.color.tint).frame(width: 7, height: 7)
-                                        Text(label.name).font(.system(size: 11)).lineLimit(1)
+                                        Text(label.name).font(BistType.body).lineLimit(1)
                                         Spacer()
                                         if selectedIDs.contains(label.id) { Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundColor(accent) }
                                     }.padding(.horizontal, 7).frame(height: 29).contentShape(Rectangle())
@@ -458,10 +453,10 @@ private struct TaskTagPicker: View {
                     if creatingLabel {
                         NewTagEntry(name: $newLabelName, create: createLabel)
                     } else {
-                        BistButton { creatingLabel = true } label: { Label("New label", systemImage: "plus").font(.system(size: 10)) }
+                        BistButton { creatingLabel = true } label: { Label("New project", systemImage: "plus").font(BistType.small) }
                             .buttonStyle(.plain).foregroundColor(accent)
                     }
-                    if let error = store.storeError { Text(error).font(.system(size: 9)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
+                    if let error = store.storeError { Text(error).font(.system(size: 9)).foregroundColor(danger).fixedSize(horizontal: false, vertical: true) }
                 }.padding(12).frame(width: 260).foregroundColor(ink)
                     .onExitCommand { presented = false }
             }
@@ -492,9 +487,9 @@ private struct NewTagEntry: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            TextField("New label name", text: $name).textFieldStyle(.plain).bistTextEntry(focused: $focused).font(.system(size: 11))
+            TextField("New project name", text: $name).textFieldStyle(.plain).bistTextEntry(focused: $focused).font(.system(size: 11))
                 .padding(7).background(surfaceHighlight.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
-                .onSubmit(create).accessibilityLabel("New label name")
+                .onSubmit(create).accessibilityLabel("New project name")
             BistButton("Create", action: create).buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundColor(accent)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -506,67 +501,17 @@ private struct NewTagEntry: View {
     }
 }
 
-private struct CompactOption<Value: Hashable>: Identifiable {
-    let id: Value
-    let title: String
-}
-
-private struct CompactSelection<Value: Hashable>: View {
-    @EnvironmentObject private var focusContext: BistFocusContext
-    @State private var presentationID = UUID()
-    let title: String
-    @Binding var selection: Value
-    let options: [CompactOption<Value>]
-    @State private var presented = false
-    var body: some View {
-        BistButton {
-            focusContext.setPickerPresented(id: presentationID, presented: true)
-            presented = true
-        } label: {
-            HStack(spacing: 8) {
-                Text(title).font(.system(size: 10)).foregroundColor(muted)
-                Spacer(minLength: 4)
-                Text(options.first(where: { $0.id == selection })?.title ?? "Not available").font(.system(size: 11)).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8)).foregroundColor(muted)
-            }.padding(.horizontal, 8).frame(height: 29).contentShape(Rectangle())
-                .background(surfaceHighlight.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
-        }.buttonStyle(.plain).accessibilityLabel(title).accessibilityValue(options.first(where: { $0.id == selection })?.title ?? "Not available")
-            .popover(isPresented: $presented, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(title).font(.system(size: 12, weight: .semibold))
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(options) { option in
-                                BistButton { selection = option.id; presented = false } label: {
-                                    HStack {
-                                        Text(option.title).font(.system(size: 11)).lineLimit(2)
-                                        Spacer()
-                                        if selection == option.id { Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundColor(accent) }
-                                    }.padding(.horizontal, 7).frame(minHeight: 29).contentShape(Rectangle())
-                                        .background(selection == option.id ? accent.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                }.buttonStyle(.plain).accessibilityValue(selection == option.id ? "Selected" : "Not selected")
-                            }
-                        }.background(OverlayScrollStyle())
-                    }.frame(height: min(216, CGFloat(options.count) * 31))
-                    BistButton("Cancel") { presented = false }.buttonStyle(.plain).font(.system(size: 10)).foregroundColor(muted)
-                }.padding(12).frame(width: 270).foregroundColor(ink)
-                    .onExitCommand { presented = false }
-            }
-            .onChange(of: presented) { focusContext.setPickerPresented(id: presentationID, presented: presented) }
-            .onDisappear { focusContext.setPickerPresented(id: presentationID, presented: false) }
-    }
-}
-
 private struct TaskHistoryPane: View {
     @ObservedObject var store: AppStore
+    var members: Set<UUID>? = nil
     let now: Date
-    private var archived: [TaskItem] { store.archivedTasks(at: now) }
+    private var archived: [TaskItem] { store.archivedTasks(at: now).filter { members?.contains($0.id) ?? true } }
     let openTask: (UUID) -> Void
     let close: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             PanelNavigationButton(title: "Back to tasks", symbol: "chevron.left", action: close)
-            HStack { Text("Past tasks").font(.system(size: 17, weight: .medium)); Spacer(); Text("\(archived.count)").font(.system(size: 10)).foregroundColor(muted) }
+            HStack { Text("Past tasks").font(BistType.display); Spacer(); Text("\(archived.count)").font(BistType.small).foregroundColor(muted) }
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(archived) { task in
@@ -575,9 +520,9 @@ private struct TaskHistoryPane: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "checkmark").font(.system(size: 10, weight: .medium)).foregroundColor(accent)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(task.title).font(.system(size: 11)).lineLimit(1)
+                                        Text(task.title).font(BistType.body).lineLimit(1)
                                         Text(task.completedAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Completion date unknown")
-                                            .font(.system(size: 9)).foregroundColor(muted)
+                                            .font(BistType.small).foregroundColor(muted)
                                     }
                                     Spacer()
                                     AgentDoneMark(task: task)
@@ -605,6 +550,9 @@ private struct TaskHistoryPane: View {
 private struct ChecklistRow: View, Equatable {
     let entry: ChecklistEntry
     let labels: [TaskLabel]
+    let tint: Color
+    let symbol: String
+    let filingReason: String?
     let collapsed: Bool
     let reducedMotion: Bool
     let agentMark: AgentMarkState?
@@ -616,10 +564,13 @@ private struct ChecklistRow: View, Equatable {
     let delete: (() -> Void)?
     let open: () -> Void
     @State private var hovered = false
+    @State private var checkHovered = false
+    @FocusState private var actionsFocused: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.entry == rhs.entry &&
         lhs.labels == rhs.labels &&
+        lhs.tint == rhs.tint && lhs.symbol == rhs.symbol && lhs.filingReason == rhs.filingReason &&
         lhs.collapsed == rhs.collapsed &&
         lhs.reducedMotion == rhs.reducedMotion &&
         lhs.agentMark == rhs.agentMark &&
@@ -630,7 +581,7 @@ private struct ChecklistRow: View, Equatable {
     var body: some View {
         HStack(spacing: 0) {
             TaskDragGrip()
-                .foregroundColor(muted.opacity(hovered ? 1 : 0.45)).frame(width: 16, height: 30)
+                .foregroundColor(muted.opacity(hovered ? 0.9 : 0)).frame(width: 16, height: TaskRowReveal.height)
                 .contentShape(Rectangle()).onDrag(dragProvider) {
                     HStack(spacing: 9) {
                         TaskDragGrip().foregroundColor(accent)
@@ -647,13 +598,9 @@ private struct ChecklistRow: View, Equatable {
                 }
                 .accessibilityLabel("Drag \(entry.task.title) to move or nest")
             BistButton(focusRadius: 5, action: toggleUser) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 3).fill(entry.task.completed ? accent : surfaceHighlight.opacity(0.35))
-                    RoundedRectangle(cornerRadius: 3).strokeBorder(entry.task.completed ? accent : muted.opacity(0.5), lineWidth: 0.8)
-                    ChecklistTick().trim(from: 0, to: entry.task.completed ? 1 : 0)
-                        .stroke(actionInk, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)).padding(3)
-                }.frame(width: 13, height: 13).frame(width: 26, height: 26).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+                KitCheck(done: entry.task.completed, tint: tint, hovered: checkHovered)
+                    .frame(width: 26, height: TaskRowReveal.height).contentShape(Rectangle())
+            }.buttonStyle(KitPress()).onHover { checkHovered = $0 }
                 .accessibilityLabel("\(entry.task.completed ? "Mark mine unfinished" : "Mark mine done"): \(entry.task.title)")
                 .accessibilityValue(entry.task.completed ? "Done by me" : "Not done by me")
                 .accessibilityHint("Subtasks stay as they are. Checking every subtask checks this task too.")
@@ -668,61 +615,59 @@ private struct ChecklistRow: View, Equatable {
                     .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
             } else { Color.clear.frame(width: 22) }
             BistButton(focusRadius: 4, action: open) {
-                Text(entry.task.title).font(.system(size: 11, weight: .regular))
+                Text(entry.task.title).font(BistType.body)
                     .foregroundColor(entry.task.completed ? muted : ink).strikethrough(entry.task.completed, color: muted.opacity(0.6))
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).frame(height: 26).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Details for \(entry.task.title), level \(entry.depth + 1)")
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, showsActions ? actionsWidth : 0)
+                    .frame(height: TaskRowReveal.height).contentShape(Rectangle())
+            }.buttonStyle(.plain).overlay(alignment: .trailing) { actions }.accessibilityLabel("Details for \(entry.task.title), level \(entry.depth + 1)")
             if let label = labels.first {
-                HStack(spacing: 3) {
-                    Circle().fill(label.color.tint).frame(width: 4, height: 4)
-                    Text(label.name).font(.system(size: 8, weight: .medium)).lineLimit(1)
-                    if labels.count > 1 { Text("+\(labels.count - 1)").font(.system(size: 7)) }
-                }.foregroundColor(ink.opacity(0.8)).padding(.horizontal, 5).frame(height: 16)
-                    .background(label.color.tint.opacity(0.13), in: Capsule())
-                    .frame(maxWidth: 78).padding(.leading, 4)
-                    .accessibilityLabel("Tags: \(labels.map(\.name).joined(separator: ", "))")
+                ProjectChip(label: label, symbol: symbol, extra: labels.count - 1, automatic: filingReason != nil)
+                    .frame(maxWidth: 104, alignment: .trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, 6)
+                    .help(filingReason.map { "Filed for you. \($0)" } ?? "")
+                    .accessibilityLabel("Project: \(labels.map(\.name).joined(separator: ", "))\(filingReason == nil ? "" : ", filed automatically")")
             }
-            if !entry.task.completed {
-                BistButton(focusRadius: 4, action: addSubtask) {
-                    Image(systemName: "plus").font(.system(size: 9, weight: .medium))
-                        .frame(width: 22, height: 26).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundColor(muted)
-                    .opacity(hovered ? 1 : 0)
-                    .help("Add subtask")
-                    .accessibilityLabel("Add subtask to \(entry.task.title)")
-            }
-            if let toggleHorizon {
-                let destination = entry.task.horizon.other
-                BistButton(focusRadius: 4, action: toggleHorizon) {
-                    Image(systemName: destination.moveSymbol).font(.system(size: 9, weight: .medium))
-                        .frame(width: 22, height: 26).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundColor(muted.opacity(hovered ? 1 : 0.55))
-                    .help("Move to \(destination.title)")
-                    .accessibilityLabel("Move \(entry.task.title) to \(destination.title)")
-            } else {
-                Color.clear.frame(width: 22, height: 26)
-            }
-            // The clear base holds the Agent column open when there is no mark,
-            // so trailing buttons stay under their headers.
-            Color.clear.frame(width: 32, height: 26)
-                .overlay(AgentDoneMarkView(status: agentMark, title: entry.task.title))
-            if let delete {
-                BistButton(focusRadius: 4, action: delete) {
-                    Image(systemName: "trash").font(.system(size: 9))
-                        .frame(width: 22, height: 26).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundColor(muted.opacity(hovered ? 1 : 0.55))
-                    .help(entry.hasChildren ? "Delete task and subtasks" : "Delete task")
-                    .accessibilityLabel("Delete \(entry.task.title)")
-            } else {
-                Color.clear.frame(width: 22, height: 26)
+            if agentMark != nil {
+                AgentDoneMarkView(status: agentMark, title: entry.task.title).frame(width: 22, height: 26)
             }
         }
-        .frame(height: 30)
-        .background(labels.first.map { $0.color.tint.opacity(hovered ? 0.22 : 0.15) } ?? (hovered ? surfaceHighlight.opacity(0.36) : .clear), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.045)).frame(height: 0.5).padding(.leading, 38).allowsHitTesting(false) }
+        .padding(.trailing, 6)
+        .frame(height: TaskRowReveal.height)
+        .background(ink.opacity(hovered ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { hovered = $0 }
         .animation(TaskListMotion.hierarchy(reduced: reducedMotion), value: entry.depth)
         .animation(reducedMotion ? nil : .easeOut(duration: 0.14), value: entry.task.completed)
+    }
+}
+
+extension ChecklistRow {
+    private static let actionWidth: CGFloat = 25
+    private var showsActions: Bool { hovered || actionsFocused }
+    private var actionsWidth: CGFloat {
+        Self.actionWidth * CGFloat((entry.task.completed ? 0 : 1) + (toggleHorizon == nil ? 0 : 1) + (delete == nil ? 0 : 1)) + 2
+    }
+    /// Sits at the end of the title, which shortens to make room. The project
+    /// stays where it was, so nothing on the row gets covered.
+    private var actions: some View {
+        HStack(spacing: 0) {
+            if !entry.task.completed { action("plus", help: "Add subtask", label: "Add subtask to \(entry.task.title)", perform: addSubtask) }
+            if let toggleHorizon {
+                let destination = entry.task.horizon.other
+                action(destination.moveSymbol, help: "Move to \(destination.title)", label: "Move \(entry.task.title) to \(destination.title)", perform: toggleHorizon)
+            }
+            if let delete {
+                action("trash", help: entry.hasChildren ? "Delete task and subtasks" : "Delete task", label: "Delete \(entry.task.title)", perform: delete)
+            }
+        }
+        .fixedSize()
+        .focused($actionsFocused)
+        .opacity(showsActions ? 1 : 0).allowsHitTesting(showsActions)
+        .animation(reducedMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+    }
+    private func action(_ symbol: String, help: String, label: String, perform: @escaping () -> Void) -> some View {
+        BistButton(focusRadius: 6, action: perform) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .medium)).frame(width: Self.actionWidth, height: 26).contentShape(Rectangle())
+        }.buttonStyle(KitPress()).foregroundColor(muted).help(help).accessibilityLabel(label)
     }
 }
 
@@ -743,7 +688,7 @@ private struct InlineSubtaskEntry: View {
             Color.clear.frame(width: 16 + 26 + CGFloat(min(depth, 5)) * 12)
             Image(systemName: "plus").font(.system(size: 9)).foregroundColor(accent).frame(width: 16, height: 26)
             TextField("Add a subtask", text: $title)
-                .textFieldStyle(.plain).font(.system(size: 11))
+                .textFieldStyle(.plain).font(BistType.body)
                 .bistTextEntry(focused: $focused)
                 .onSubmit(submit)
                 .onExitCommand(perform: close)
@@ -752,7 +697,7 @@ private struct InlineSubtaskEntry: View {
                 Image(systemName: "xmark").font(.system(size: 8)).frame(width: 20, height: 26)
             }.buttonStyle(.plain).foregroundColor(muted).help("Done adding subtasks").accessibilityLabel("Done adding subtasks")
         }
-        .frame(height: 30)
+        .frame(height: TaskRowReveal.height)
         .padding(.trailing, 8)
         .background(surfaceHighlight.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(accent.opacity(focused ? 0.45 : 0.2), lineWidth: 0.8))
@@ -779,17 +724,7 @@ private struct InlineSubtaskEntry: View {
     }
 }
 
-private struct ChecklistTick: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
-        path.addLine(to: CGPoint(x: rect.width * 0.38, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        return path
-    }
-}
-
-private struct AgentDoneMark: View {
+struct AgentDoneMark: View {
     let task: TaskItem
     @EnvironmentObject private var bobot: BobotStore
     var body: some View {
@@ -821,334 +756,20 @@ private struct TaskUndoLine: View {
     @ObservedObject var store: AppStore
     var body: some View {
         if let error = store.storeError {
-            Text(error).font(.system(size: 10)).foregroundColor(.red).frame(maxWidth: .infinity, alignment: .leading).lineLimit(3)
+            Text(error).font(.system(size: 10)).foregroundColor(danger).frame(maxWidth: .infinity, alignment: .leading).lineLimit(3)
         } else if store.canUndo {
             HStack(spacing: 7) {
-                Text(store.lastActionLabel ?? "Updated").font(.system(size: 10)).foregroundColor(muted).lineLimit(1)
+                Text(store.lastActionLabel ?? "Updated").font(BistType.small).foregroundColor(muted).lineLimit(1)
                 Spacer()
-                BistButton("Undo") { _ = store.undo() }.buttonStyle(.plain).font(.system(size: 10, weight: .semibold)).foregroundColor(accent)
+                BistButton("Undo") { _ = store.undo() }.buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundColor(accent)
                     .accessibilityLabel("Undo last local action")
             }.frame(height: 22)
         }
     }
 }
 
-struct TaskInspector: View {
-    let taskID: UUID
-    @ObservedObject var store: AppStore
-    let close: () -> Void
-    let reviewAgentResults: () -> Void
-    let drafts: TaskInspectorDrafts
-
-    var body: some View {
-        if let task = store.tasks.first(where: { $0.id == taskID }) {
-            TaskInspectorContent(taskID: taskID, store: store, close: close,
-                                 reviewAgentResults: reviewAgentResults, draft: drafts.draft(for: task))
-        } else {
-            VStack(spacing: 12) {
-                Text("This task is no longer in your list.").font(.system(size: 12)).foregroundColor(muted)
-                BistButton("Back to tasks", action: close).buttonStyle(TactileStyle(compact: true))
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-}
-
-private struct TaskInspectorContent: View {
-    @EnvironmentObject private var bobot: BobotStore
-    let taskID: UUID
-    @ObservedObject var store: AppStore
-    let close: () -> Void
-    let reviewAgentResults: () -> Void
-    @ObservedObject var draft: TaskInspectorDraft
-    @State private var showLabels = false
-    @State private var localError: String?
-    @State private var movePresented = false
-
-    private var task: TaskItem? { store.tasks.first { $0.id == taskID } }
-    private var subtasks: [TaskItem] { ActiveChecklist(tasks: store.tasks, collapsedParents: []).children(of: taskID) }
-    private var parentChoices: [TaskItem] {
-        store.parentChoices(for: taskID, includeCompleted: true)
-    }
-
-    var body: some View {
-        Group {
-            if showLabels {
-                TaskLabelManager(store: store) { showLabels = false }
-            } else if let task {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        PanelNavigationButton(title: "Back to tasks", symbol: "chevron.left", action: close)
-                            .accessibilityHint("Returns to your list. Unsaved text stays in this draft.")
-                        Spacer()
-                        if hasTextChanges {
-                            Text("Unsaved draft").font(.system(size: 10, weight: .medium)).foregroundColor(muted)
-                                .accessibilityLabel("Unsaved draft. Save changes to update the task.")
-                        }
-                        if task.isSample { Text("Sample task").font(.system(size: 9)).foregroundColor(muted) }
-                    }.padding(.bottom, 12)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if draft.incoming != nil { conflictNotice }
-                            field("Task name", text: $draft.title)
-                            BistButton { draft.detailsExpanded.toggle() } label: {
-                                Label("Details", systemImage: draft.detailsExpanded ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 10)).frame(height: 22)
-                            }.buttonStyle(.plain).foregroundColor(muted)
-                                .accessibilityLabel("\(draft.detailsExpanded ? "Hide" : "Show") optional details")
-                            if draft.detailsExpanded {
-                                TextEditor(text: $draft.notes).font(.system(size: 11)).bistTextEntry().scrollContentBackground(.hidden)
-                                    .frame(height: 70).padding(6).background(surfaceHighlight.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
-                                    .accessibilityLabel("Optional task details")
-                            }
-                            TaskTagPicker(store: store,
-                                          selectedIDs: Binding(get: { task.labelIDs }, set: { _ = store.setTaskLabels(id: taskID, labelIDs: $0) }),
-                                          newLabelName: $draft.newLabelName, creatingLabel: $draft.creatingLabel)
-                            if bobot.offersHelpToggle(for: taskID) { AgentHelpToggle(isOn: $draft.agentHelpRequested) }
-                            BobotAssignment(task: task, saveDraft: { persistText() ? store.tasks.first { $0.id == taskID } : nil })
-                            HStack(spacing: 16) {
-                                BistButton { movePresented = true } label: {
-                                    Label("Move to…", systemImage: "arrow.turn.down.right")
-                                }.buttonStyle(.plain).foregroundColor(accent)
-                                Spacer()
-                                Menu {
-                                    Button("Delete task · keep subtasks", role: .destructive) {
-                                        if store.deleteTask(id: taskID) { close() }
-                                    }
-                                    if !subtasks.isEmpty {
-                                        Button("Delete task and subtasks", role: .destructive) {
-                                            if store.deleteTask(id: taskID, includingSubtasks: true) { close() }
-                                        }
-                                    }
-                                } label: { Label("Delete", systemImage: "trash") }
-                                .menuStyle(.borderlessButton).fixedSize().foregroundColor(muted)
-                                .accessibilityLabel("Delete task")
-                            }.font(.system(size: 11)).frame(minHeight: 30)
-                            .popover(isPresented: $movePresented) {
-                                TaskMovePicker(store: store, taskID: taskID) { movePresented = false }
-                            }
-                            BistButton { draft.moreExpanded.toggle() } label: {
-                                Label("More", systemImage: draft.moreExpanded ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 10)).frame(height: 25)
-                            }.buttonStyle(.plain).foregroundColor(muted).accessibilityLabel("\(draft.moreExpanded ? "Hide" : "Show") more task settings")
-                            if draft.moreExpanded {
-                                HStack(spacing: 6) {
-                                    BistButton { _ = store.setUserCompletion(id: taskID, completed: !task.completed) } label: {
-                                        Label("I’m done", systemImage: task.completed ? "checkmark.square.fill" : "square")
-                                            .font(.system(size: 11)).foregroundColor(task.completed ? accent : ink)
-                                    }.buttonStyle(.plain).accessibilityValue(task.completed ? "Checked" : "Unchecked")
-                                    Spacer()
-                                    if bobot.agentAssigned(task) {
-                                        AgentDoneMark(task: task)
-                                        Text("Agent done").font(.system(size: 11)).foregroundColor(muted)
-                                    }
-                                }.frame(height: 24)
-                                field("Next action", text: $draft.nextAction, prompt: "One concrete next step")
-                                organization(task)
-                                subtasksSection
-                                sessionSection(task)
-                                field("Source", text: $draft.source, prompt: "Added by you")
-                                field("Source link", text: $draft.sourceURL, prompt: "https://…")
-                                if let url = AppStore.safeURL(draft.sourceURL) {
-                                    BistButton { NSWorkspace.shared.open(url) } label: { Label("Open source", systemImage: "arrow.up.right").font(.system(size: 10)) }
-                                        .buttonStyle(.plain).foregroundColor(accent)
-                                }
-                                BistButton("Manage labels") { showLabels = true }.buttonStyle(.plain).font(.system(size: 10)).foregroundColor(accent)
-                            }
-                        }.padding(.bottom, 10)
-                    }
-                    if let error = localError ?? store.storeError { Text(error).font(.system(size: 10)).foregroundColor(.red).padding(.top, 5) }
-                    HStack {
-                        Text("Text and agent help need Save. Back keeps your draft.").font(.system(size: 10)).foregroundColor(muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        BistButton("Save changes") { save() }.buttonStyle(TactileStyle(prominent: true, compact: true))
-                            .font(.system(size: 11)).disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }.padding(.top, 10)
-                }.padding(.horizontal, 21).padding(.bottom, 18)
-            } else {
-                VStack(spacing: 12) {
-                    Text("This task is no longer in your list.").font(.system(size: 12)).foregroundColor(muted)
-                    BistButton("Back to tasks", action: close).buttonStyle(TactileStyle(compact: true))
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .onAppear { if let task { draft.reconcile(with: task) } }
-        .onChange(of: task.map { InspectorText(task: $0) }) { if let task { draft.reconcile(with: task) } }
-    }
-
-    private var conflictNotice: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("This task’s saved text changed. Your draft is still here.").font(.system(size: 10)).foregroundColor(ink)
-            HStack(spacing: 12) {
-                BistButton("Keep my text") { draft.keepDraft(); localError = nil }
-                BistButton("Use latest text") { draft.useLatest(); localError = nil }
-            }.buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundColor(accent)
-        }.padding(9).background(accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func organization(_ task: TaskItem) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            CompactSelection(title: "Parent", selection: Binding<UUID?>(get: { task.parentID }, set: { _ = store.reparentTask(id: taskID, parentID: $0) }),
-                             options: [CompactOption(id: Optional<UUID>.none, title: "None · top-level task")] + parentChoices.map { CompactOption(id: Optional($0.id), title: $0.title) })
-            CompactSelection(title: "List", selection: Binding(get: { task.horizon }, set: { _ = store.moveTask(id: taskID, to: .list($0)) }),
-                             options: TaskHorizon.allCases.map { CompactOption(id: $0, title: $0.title) })
-            if task.parentID != nil {
-                Text("Changing list moves this task and its subtasks to the top level.").font(.system(size: 9)).foregroundColor(muted)
-            }
-        }
-    }
-
-    private var subtasksSection: some View {
-        TaskRetentionClock(tasks: store.tasks) { now in
-            subtasksSection(at: now)
-        }
-    }
-
-    private func subtasksSection(at now: Date) -> some View {
-        let subtasks = ActiveChecklist(tasks: store.tasks, collapsedParents: [], now: now).children(of: taskID)
-        return VStack(alignment: .leading, spacing: 6) {
-            caption("Subtasks")
-            ForEach(subtasks) { subtask in
-                HStack(spacing: 6) {
-                    BistButton { _ = store.setUserCompletion(id: subtask.id, completed: !subtask.completed) } label: {
-                        Image(systemName: subtask.completed ? "checkmark.square.fill" : "square").foregroundColor(subtask.completed ? accent : muted).frame(width: 22, height: 24)
-                    }.buttonStyle(.plain).accessibilityLabel("\(subtask.completed ? "Reopen" : "Complete") subtask \(subtask.title)")
-                    Text(subtask.title).font(.system(size: 10)).lineLimit(1).strikethrough(subtask.completed)
-                    Spacer()
-                    AgentDoneMark(task: subtask)
-                }.frame(height: 24)
-            }
-            TaskComposer(store: store, draft: draft.subtaskCreation)
-            if !subtasks.isEmpty { Text("Your checkmark does not complete subtasks.").font(.system(size: 9)).foregroundColor(muted) }
-        }
-    }
-
-    private func sessionSection(_ task: TaskItem) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            caption("Agent session")
-            CompactSelection(title: "Session", selection: Binding<UUID?>(get: { task.linkedSessionID }, set: { _ = store.linkTask(id: taskID, sessionID: $0) }),
-                             options: [CompactOption(id: Optional<UUID>.none, title: "No session linked")] + store.sessions.map { CompactOption(id: Optional($0.id), title: "\($0.provider.displayName): \($0.title)") })
-                .disabled(task.agentCompletion != nil)
-            if task.agentCompletion != nil { Text("Clear the local review before changing its session.").font(.system(size: 9)).foregroundColor(muted) }
-            Text("A saved link only. It does not start an agent or report live activity.").font(.system(size: 9)).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
-            if let result = task.agentCompletion {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Result reviewed by you", systemImage: "checkmark.seal.fill").font(.system(size: 10, weight: .medium)).foregroundColor(accent)
-                    Text(result.summary).font(.system(size: 10)).fixedSize(horizontal: false, vertical: true)
-                    Text("Observed: \(result.observedAt.formatted(date: .abbreviated, time: .shortened))").font(.system(size: 9)).foregroundColor(muted)
-                    Text("Reviewed: \(result.reviewedAt.formatted(date: .abbreviated, time: .shortened))").font(.system(size: 9)).foregroundColor(muted)
-                    if let url = AppStore.safeURL(result.artifactURL) {
-                        BistButton { NSWorkspace.shared.open(url) } label: { Label("Open result artifact", systemImage: "arrow.up.right").font(.system(size: 10)) }
-                            .buttonStyle(.plain).foregroundColor(accent)
-                    }
-                    BistButton("Clear local review") { _ = store.clearAgentCompletion(taskID: taskID) }
-                        .buttonStyle(.plain).font(.system(size: 9)).foregroundColor(muted)
-                        .help("Remove this local evidence record; your own completion stays unchanged.")
-                }.padding(9).frame(maxWidth: .infinity, alignment: .leading).background(accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-            } else {
-                Text("Completed Bobot assignments check Agent automatically. Check Me when you’ve reviewed and finished your part.").font(.system(size: 9)).foregroundColor(muted)
-            }
-            BistButton(hasTextChanges ? "Save & review results" : "Review agent results") {
-                if persistText() { reviewAgentResults() }
-            }.buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundColor(accent)
-        }
-    }
-
-    private func caption(_ text: String) -> some View {
-        Text(text).font(.system(size: 9, weight: .semibold)).foregroundColor(muted)
-    }
-    private func field(_ name: String, text: Binding<String>, prompt: String = "") -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            caption(name)
-            TextField(prompt, text: text).textFieldStyle(.plain).bistTextEntry().font(.system(size: 11)).padding(8)
-                .background(surfaceHighlight.opacity(0.4), in: RoundedRectangle(cornerRadius: 7)).accessibilityLabel(name)
-        }
-    }
-    private var hasTextChanges: Bool { draft.isDirty }
-    private func save() {
-        let assign = bobot.assignsOnSave(requested: draft.agentHelpRequested, taskID: taskID)
-        if persistText() {
-            if assign, let task {
-                if !bobot.assign(task) { localError = bobot.error; return }
-            }
-            close()
-        }
-    }
-    private func persistText() -> Bool {
-        localError = nil
-        guard let task else { return false }
-        draft.reconcile(with: task)
-        guard draft.incoming == nil else { localError = "Choose whether to keep your text or use the latest saved text before saving."; return false }
-        let link = draft.sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard link.isEmpty || AppStore.safeURL(link) != nil else { localError = "Use a full http or https source link without credentials."; return false }
-        return draft.save(to: store, taskID: taskID)
-    }
-}
-
-private struct TaskLabelManager: View {
-    @ObservedObject var store: AppStore
-    let close: () -> Void
-    @State private var editingID: UUID?
-    @State private var name = ""
-    @State private var color: TaskLabelColor = .amber
-    @FocusState private var nameFocused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PanelNavigationButton(title: "Back", symbol: "chevron.left", action: close)
-            HStack { Text("Tags").font(.system(size: 17, weight: .medium)); Spacer(); Text("\(store.labels.count)").font(.system(size: 10)).foregroundColor(muted) }
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(store.labels) { label in
-                        HStack(spacing: 7) {
-                            Circle().fill(label.color.tint).frame(width: 7, height: 7)
-                            BistButton {
-                                editingID = label.id; name = label.name; color = label.color; nameFocused = true
-                            } label: { Text(label.name).font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading).frame(height: 29).contentShape(Rectangle()) }
-                                .buttonStyle(.plain).accessibilityLabel("Edit \(label.name) label")
-                            BistButton {
-                                if store.deleteLabel(id: label.id), editingID == label.id { reset() }
-                            } label: { Image(systemName: "trash").font(.system(size: 10)).frame(width: 26, height: 29) }
-                                .buttonStyle(.plain).foregroundColor(muted).accessibilityLabel("Delete \(label.name) label").help("Remove this label from all tasks")
-                        }.padding(.horizontal, 7)
-                            .background(editingID == label.id ? surfaceHighlight.opacity(0.4) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    if store.labels.isEmpty { Text("Add your first label below.").font(.system(size: 11)).foregroundColor(muted).padding(.vertical, 20) }
-                }
-            }
-            Text(editingID == nil ? "New label" : "Edit label").font(.system(size: 10, weight: .medium)).foregroundColor(muted)
-            TextField("Label name", text: $name).textFieldStyle(.plain).bistTextEntry(focused: $nameFocused).font(.system(size: 12)).padding(9)
-                .background(surfaceHighlight.opacity(0.45), in: RoundedRectangle(cornerRadius: 8)).onSubmit(save).accessibilityLabel("Label name")
-            HStack(spacing: 8) {
-                ForEach(TaskLabelColor.allCases) { candidate in
-                    BistButton(focusRadius: 12) { color = candidate } label: {
-                        Circle().fill(candidate.tint).frame(width: 17, height: 17)
-                            .overlay { if color == candidate { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundColor(actionInk) } }
-                            .frame(width: 25, height: 25).contentShape(Circle())
-                    }.buttonStyle(.plain).accessibilityLabel("\(candidate.rawValue.capitalized) color").accessibilityValue(color == candidate ? "Selected" : "Not selected")
-                }
-            }
-            HStack {
-                if editingID != nil { BistButton("Cancel edit") { reset() }.buttonStyle(.plain).font(.system(size: 10)).foregroundColor(muted) }
-                Spacer()
-                BistButton(editingID == nil ? "Create label" : "Save label", action: save)
-                    .buttonStyle(TactileStyle(prominent: true, compact: true)).font(.system(size: 11))
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            TaskUndoLine(store: store)
-        }.padding(.horizontal, 22).padding(.bottom, 20)
-    }
-    private func save() {
-        let success: Bool
-        if let editingID { success = store.updateLabel(id: editingID, name: name, color: color) }
-        else { success = store.addLabel(name: name, color: color) }
-        if success { reset() }
-    }
-    private func reset() { editingID = nil; name = ""; color = .amber }
-}
-
 /// Projection only: archiving never rewrites data or adds an Undo action.
-private struct TaskRetentionClock<Content: View>: View {
+struct TaskRetentionClock<Content: View>: View {
     let tasks: [TaskItem]
     @ViewBuilder let content: (Date) -> Content
     @State private var now = Date()
