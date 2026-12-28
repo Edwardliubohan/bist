@@ -61,6 +61,7 @@ struct T3SessionTests {
         let question = result.sessions.first { $0.threadID == waiting }!
         expect(question.needsInput && question.requiresT3Response && !question.externalRunning, "Pending question is actionable, not falsely working")
         expect(question.question == "Which option?" && question.suggestedReplies == ["Compact rows"], "Question text and choices come from the corresponding turn item")
+        expect(question.askedAt != nil && question.askedAt == T3SessionScan.date(timestamp), "A request carries the time it arrived")
         sql("UPDATE orchestration_v2_projection_runs SET status='completed' WHERE thread_id=\(quoted(first));")
         let childOnly = T3SessionScan.read(home: home, environment: [:], serverAlive: true)
         expect(childOnly.sessions.first { $0.threadID == first }?.externalRunning == true, "Live child work keeps the root session running after its own turn completes")

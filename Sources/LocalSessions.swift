@@ -18,6 +18,8 @@ struct LocalAgentSession: Identifiable, Equatable {
     var needsInput = false
     var requiresT3Response = false
     var question: String? = nil
+    /// When a pending request arrived. It can be newer than anything the thread wrote.
+    var askedAt: Date? = nil
     var childCount = 0
     var responseThreadID: String? = nil
     var suggestedReplies: [String] = []
@@ -28,8 +30,14 @@ struct LocalAgentSession: Identifiable, Equatable {
     var title: String { name ?? (directory == "/" ? "Root folder" : URL(fileURLWithPath: directory).lastPathComponent) }
     /// You said this one needs nothing from you. A newer message asks again.
     var handled = false
+    /// You put this one off. It leaves every count until then, or until the thread moves.
+    var snoozedUntil: Date?
     /// A pending request always needs you. A closing question does until the thread is settled or handled.
-    var awaitingReply: Bool { needsInput || (activeThread && !handled && SessionDigest.question(preview) != nil) }
+    var asksYou: Bool { needsInput || (activeThread && !handled && SessionDigest.question(preview) != nil) }
+    /// The newest thing a snooze has to answer for.
+    var askRevision: Date { max(modifiedAt, askedAt ?? .distantPast) }
+    var awaitingReply: Bool { asksYou && snoozedUntil == nil }
+    var snoozed: Bool { asksYou && snoozedUntil != nil }
     var shortID: String { "\(sessionID.uuidString.prefix(8).lowercased())…\(sessionID.uuidString.suffix(4).lowercased())" }
 }
 

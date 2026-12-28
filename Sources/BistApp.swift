@@ -869,7 +869,7 @@ struct BistView: View {
         .task {
             while !Task.isCancelled {
                 bobot.refresh()
-                if questionJob == nil, let job = bobot.pending.first(where: { !shownQuestions.contains($0.pendingQuestion!.id) }) {
+                if questionJob == nil, let job = bobot.pending.first(where: { !shownQuestions.contains($0.pendingQuestion!.id) && sessionBrowser.snoozedUntil($0) == nil }) {
                     shownQuestions.insert(job.pendingQuestion!.id)
                     state.setExpanded(true)
                     questionJob = job
@@ -1074,7 +1074,7 @@ struct BistView: View {
         ProjectActions(
             openTask: { state.detailID = $0 },
             openSession: { session in
-                sessionBrowser.collection = session.awaitingReply ? .recent : sessionBrowser.isRead(session) ? .archived : .activity
+                sessionBrowser.collection = session.asksYou ? .recent : sessionBrowser.isRead(session) ? .archived : .activity
                 state.selectTab(1)
                 DispatchQueue.main.async { sessionBrowser.selectedID = session.id }
             },
