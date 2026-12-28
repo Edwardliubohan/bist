@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// A triage inbox. What needs you comes first, then what is running, then what changed.
+/// The inbox holds only what needs you, by project. Running work and replies live in Activity.
 struct SessionsPane: View {
     @EnvironmentObject private var bobot: BobotStore
     @State private var selectedBobotID: String?
@@ -27,7 +27,7 @@ struct SessionsPane: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduced
 
     private var sessions: [LocalAgentSession] {
-        let all = browser.collection == .history ? connection.scan.sessions : connection.inboxSessions
+        let all = browser.applyHandled(browser.collection == .history ? connection.scan.sessions : connection.inboxSessions)
         guard let scope else { return all }
         return all.filter(scope)
     }
@@ -46,7 +46,7 @@ struct SessionsPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let job = jobs.first(where: { $0.id == selectedBobotID }) {
-                detailBar(title: "Inbox", current: "bobot:\(job.id)", openTitle: nil, open: nil)
+                detailBar(title: browser.collection.title, current: "bobot:\(job.id)", openTitle: nil, open: nil)
                 BobotJobDetail(job: job, bobot: bobot).padding(.horizontal, 8)
             } else if let session = selected {
                 detailBar(title: browser.collection.title, current: session.id, openTitle: session.openTitle, open: { open(session) })
@@ -60,6 +60,7 @@ struct SessionsPane: View {
                         switch browser.collection {
                         case .saved: savedLinks
                         case .recent: inbox
+                        case .activity: activity
                         case .archived, .history: archive
                         }
                     }.padding(.bottom, 12)
@@ -69,7 +70,9 @@ struct SessionsPane: View {
                 .onKeyPress(.upArrow) { moveKeyboard(-1, proxy: proxy) }
                 .onKeyPress(.return) { guard let id = keyboardRow else { return .ignored }; openFromList(id); return .handled }
                 .onKeyPress(characters: CharacterSet(charactersIn: "eE")) { _ in
-                    guard let id = keyboardRow, let session = sessions.first(where: { $0.id == id }), !browser.isRead(session) else { return .ignored }
+                    guard let id = keyboardRow, let session = sessions.first(where: { $0.id == id }) else { return .ignored }
+                    if session.awaitingReply && !session.needsInput { browser.handle(session); return .handled }
+                    guard !browser.isRead(session) else { return .ignored }
                     browser.read(session); return .handled
                 }
                 .onAppear { listFocused = true }
@@ -100,7 +103,7 @@ struct SessionsPane: View {
     private var toolbar: some View {
         HStack(spacing: 6) {
             HStack(spacing: 2) {
-                ForEach([SessionCollection.recent, .archived, .history, .saved], id: \.self) { collection in
+                ForEach([SessionCollection.recent, .activity, .archived, .history, .saved], id: \.self) { collection in
                     let current = browser.collection == collection
                     BistButton(focusRadius: 6) { browser.collection = collection } label: {
                         Text(collection.title).font(.system(size: 12, weight: current ? .semibold : .regular))
@@ -124,21 +127,49 @@ struct SessionsPane: View {
         }.frame(height: 30)
     }
 
+    /// Everything waiting on you, in the same project order as the rail. Unfiled asks come last.
+    private var asks: [InboxGroup] {
+        let entries = bobotQuestions.map(InboxEntry.job)
+            + browser.recentSections(sessions, running: connection.busyIDs).questions.map(InboxEntry.session)
+        return InboxGroup.make(entries, order: projects?.projects.map(\.id) ?? []) { entry in
+            switch entry {
+            case .session(let session): return projects?.project(of: session)
+            case .job(let job): return UUID(uuidString: job.taskID).flatMap { projects?.membership[$0]?.first }
+            }
+        }
+    }
+
     @ViewBuilder private var inbox: some View {
+        let asks = self.asks
+        if asks.isEmpty {
+            emptyState(initialLoad ? "Finding sessions…" : "Nothing needs you",
+                       detail: initialLoad ? nil : "Only questions waiting on your answer land here. Everything else is in Activity.",
+                       symbol: initialLoad ? nil : "checkmark.circle")
+        }
+        ForEach(asks) { group in
+            let label = projects?.label(group.project)
+            HStack(spacing: 6) {
+                if let label, let projects { ProjectSymbol(symbol: projects.symbol(label), size: 11).foregroundColor(label.color.tint) }
+                Text(label?.name ?? "No project").font(.system(size: 12, weight: .semibold)).foregroundColor(label?.color.tint ?? muted).lineLimit(1)
+                Text("\(group.entries.count)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(muted)
+            }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 8).padding(.top, 14).padding(.bottom, 4)
+            ForEach(group.entries) { entry in
+                switch entry {
+                case .session(let session): row(session, kind: .needsYou, tint: label?.color.tint)
+                case .job(let job): bobotRow(job, kind: .needsYou, tint: label?.color.tint)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var activity: some View {
         let sections = browser.recentSections(sessions, running: connection.busyIDs)
-        let questions = sections.questions
         let running = sections.running
         let notices = sections.notices
-        let bobotQuestions = self.bobotQuestions
         let bobotActive = self.bobotActive
         let bobotDone = self.bobotDone
-        let needsCount = questions.count + bobotQuestions.count
         let runningCount = running.count + bobotActive.count
-        if needsCount > 0 {
-            heading("Needs you", count: needsCount, tint: accent)
-            ForEach(bobotQuestions) { bobotRow($0, kind: .needsYou) }
-            ForEach(questions) { row($0, kind: .needsYou) }
-        }
         if runningCount > 0 {
             heading("Running", count: runningCount)
             ForEach(running) { row($0, kind: .running) }
@@ -148,9 +179,9 @@ struct SessionsPane: View {
             heading("Updates", count: notices.count, action: notices.contains { !browser.isRead($0) } ? ("Mark all read", { _ = browser.read(notices.filter { !browser.isRead($0) }) }) : nil)
             ForEach(notices) { row($0, kind: browser.isRead($0) ? .read : .unread) }
         }
-        if needsCount + runningCount + notices.count == 0 {
-            emptyState(initialLoad ? "Finding sessions…" : "You’re all caught up",
-                       detail: initialLoad ? nil : "Questions, running agents and new replies show up here.",
+        if runningCount + notices.count + bobotDone.count == 0 {
+            emptyState(initialLoad ? "Finding sessions…" : "Nothing new",
+                       detail: initialLoad ? nil : "Running agents, new replies and Bobot results show up here.",
                        symbol: initialLoad ? nil : "checkmark.circle")
         }
         if !bobotDone.isEmpty {
@@ -174,10 +205,10 @@ struct SessionsPane: View {
     }
     private var historyRows: [LocalAgentSession] { SessionTriage.search(sessions, browser: browser).sorted { $0.modifiedAt > $1.modifiedAt } }
 
-    private func heading(_ title: String, count: Int, tint: Color? = nil, action: (String, () -> Void)? = nil) -> some View {
+    private func heading(_ title: String, count: Int, action: (String, () -> Void)? = nil) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 6) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(tint ?? ink)
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(ink)
                 Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(muted)
             }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             Spacer()
@@ -190,12 +221,11 @@ struct SessionsPane: View {
     /// Display order of the current list, so arrows and Next match what you see.
     private var visibleOrder: [String] {
         switch browser.collection {
-        case .recent:
+        case .recent: return asks.flatMap { $0.entries.map(\.id) }
+        case .activity:
             let sections = browser.recentSections(sessions, running: connection.busyIDs)
             let bobotID: (BobotJob) -> String = { "bobot:\($0.id)" }
-            var order: [String] = bobotQuestions.map(bobotID)
-            order += sections.questions.map(\.id)
-            order += sections.running.map(\.id)
+            var order: [String] = sections.running.map(\.id)
             order += bobotActive.map(bobotID)
             order += sections.notices.map(\.id)
             order += bobotDone.map(bobotID)
@@ -262,12 +292,12 @@ struct SessionsPane: View {
         }.frame(maxWidth: .infinity).padding(.horizontal, 24).padding(.vertical, 36)
     }
 
-    private func row(_ session: LocalAgentSession, kind: SessionRowKind) -> some View {
+    private func row(_ session: LocalAgentSession, kind: SessionRowKind, tint: Color? = nil) -> some View {
         let hovered = hoveredID == session.id || (hoveredID == nil && keyboardID == session.id && listFocused)
         return BistButton(focusRadius: 7) { openFromList(session.id) } label: {
             SessionRow(kind: kind, title: SessionText.plain(session.title), meta: session.meta(showingProvider: kind != .running),
                        excerpt: excerpt(session, kind: kind), date: session.modifiedAt, hovered: hovered,
-                       showsActions: hovered && kind != .running, source: kind == .running ? SessionSource(session.provider) : nil)
+                       showsActions: hovered && kind != .running, source: kind == .running ? SessionSource(session.provider) : nil, tint: tint)
         }.buttonStyle(.plain)
             .overlay(alignment: .topTrailing) {
                 if hovered && kind != .running { rowActions(session, kind: kind).padding(.top, 6).padding(.trailing, 6) }
@@ -281,7 +311,7 @@ struct SessionsPane: View {
             .contextMenu { rowMenu(session, kind: kind) }
             .id(session.id)
             .accessibilityLabel("\(kind.accessibilityPrefix)\(session.title), \(kind == .running ? "\(SessionSource(session.provider).label), \(session.meta(showingProvider: false))" : session.meta). \(excerpt(session, kind: kind))")
-            .accessibilityHint(kind == .running ? "Opens the running session" : kind == .unread || kind == .needsYou ? "Opens and archives this update" : "Opens this session")
+            .accessibilityHint(kind == .running ? "Opens the running session" : kind == .needsYou ? "Opens this question" : kind == .unread ? "Opens and archives this update" : "Opens this session")
     }
 
     private func excerpt(_ session: LocalAgentSession, kind: SessionRowKind) -> String {
@@ -294,6 +324,8 @@ struct SessionsPane: View {
         HStack(spacing: 2) {
             if kind == .unread {
                 iconButton("checkmark", label: "Mark as read") { browser.read(session) }.help("Mark as read")
+            } else if kind == .needsYou && !session.needsInput {
+                iconButton("checkmark", label: "Doesn’t need me") { browser.handle(session) }.help("Doesn’t need me")
             }
             iconButton(session.threadID == nil ? "terminal" : "arrow.up.forward.app", label: session.openTitle) { open(session) }
                 .help(session.openTitle)
@@ -304,6 +336,7 @@ struct SessionsPane: View {
         Button("Open") { openFromList(session.id) }
         Button(session.openTitle) { open(session) }
         if kind == .unread { Button("Mark as Read") { browser.read(session) } }
+        if kind == .needsYou && !session.needsInput { Button("Doesn’t Need Me") { browser.handle(session) } }
         if let projects { projectMenu(projects, current: projects.project(of: session)) { projects.setSession(session, project: $0) } }
         Divider()
         Button("Copy Workspace Path") {
@@ -320,14 +353,14 @@ struct SessionsPane: View {
         }
     }
 
-    private func bobotRow(_ job: BobotJob, kind: SessionRowKind) -> some View {
+    private func bobotRow(_ job: BobotJob, kind: SessionRowKind, tint: Color? = nil) -> some View {
         let id = "bobot:\(job.id)"
         let excerpt = job.pendingQuestion?.text ?? (job.state == "completed" ? (job.result ?? job.status) : job.status)
         return BistButton(focusRadius: 7) { openFromList(id) } label: {
             SessionRow(kind: kind, title: job.title, meta: kind == .running ? job.status : "Bobot · \(job.status)", excerpt: SessionText.plain(excerpt),
                        date: Date(timeIntervalSince1970: job.updatedAt),
                        hovered: hoveredID == id || (hoveredID == nil && keyboardID == id && listFocused), showsActions: false,
-                       source: kind == .running ? .bobot : nil)
+                       source: kind == .running ? .bobot : nil, tint: tint)
         }.buttonStyle(.plain).id(id)
             .onHover { inside in
                 let nextHover = inside ? id : hoveredID == id ? nil : hoveredID
@@ -387,7 +420,7 @@ struct SessionsPane: View {
     private func detail(_ session: LocalAgentSession) -> some View {
         let busy = connection.busyIDs.contains(session.id)
         let summary = SessionDigest.summary(session.preview)
-        let question = session.question ?? SessionDigest.question(session.preview)
+        let question = session.awaitingReply ? session.question ?? SessionDigest.question(session.preview) : nil
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(session.title).font(.system(size: 15, weight: .semibold)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
@@ -405,7 +438,15 @@ struct SessionsPane: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if let question, !busy {
                         VStack(alignment: .leading, spacing: 5) {
-                            Label("Your next step", systemImage: "questionmark.circle.fill").font(.system(size: 11, weight: .semibold)).foregroundColor(accent)
+                            HStack {
+                                Label("Your next step", systemImage: "questionmark.circle.fill").font(.system(size: 11, weight: .semibold)).foregroundColor(accent)
+                                Spacer()
+                                if !session.needsInput {
+                                    BistButton("Doesn’t need me") { if browser.handle(session) { browser.selectedID = nil; listFocused = true } }
+                                        .buttonStyle(.plain).font(.system(size: 11)).foregroundColor(muted)
+                                        .help("Clears it from the inbox until the thread says something new")
+                                }
+                            }
                             SessionMarkdown(text: question, size: 13, weight: .medium)
                         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                             .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -485,15 +526,15 @@ struct SessionsPane: View {
 
     @ViewBuilder private func suggestions(_ session: LocalAgentSession) -> some View {
         let choices = session.requiresT3Response ? session.suggestedReplies
-            : SessionDigest.question(session.preview) != nil ? SessionDigest.suggestions(session.preview) + ["What do you recommend, and why?"] : []
+            : session.awaitingReply ? SessionDigest.suggestions(session.preview) + ["What do you recommend, and why?"] : []
         if session.requiresT3Response {
             Text("This question needs T3’s answer controls.").font(.system(size: 11)).foregroundColor(muted)
         }
         if !choices.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(choices, id: \.self) { choice in
-                    BistButton(focusRadius: 7) { browser.drafts[session.id] = choice } label: {
-                        Text(choice).font(.system(size: 12)).lineLimit(2).multilineTextAlignment(.leading)
+                    BistButton(focusRadius: 7) { browser.drafts[session.id] = session.requiresT3Response ? choice : SessionText.plain(choice) } label: {
+                        Text(SessionText.plain(choice)).font(.system(size: 12)).lineLimit(2).multilineTextAlignment(.leading)
                             .padding(.horizontal, 9).padding(.vertical, 5)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -578,6 +619,26 @@ private struct SessionProjectPicker: View {
     }
 }
 
+/// One thing waiting on you, from a thread or from Bobot.
+enum InboxEntry: Identifiable {
+    case session(LocalAgentSession), job(BobotJob)
+    var id: String {
+        switch self { case .session(let session): return session.id; case .job(let job): return "bobot:\(job.id)" }
+    }
+}
+
+struct InboxGroup: Identifiable {
+    let project: UUID?
+    let entries: [InboxEntry]
+    var id: String { project?.uuidString ?? "none" }
+
+    static func make(_ entries: [InboxEntry], order: [UUID], project: (InboxEntry) -> UUID?) -> [InboxGroup] {
+        let known = Set(order)
+        let grouped = Dictionary(grouping: entries) { entry in project(entry).flatMap { known.contains($0) ? $0 : nil } }
+        return (order.map(Optional.some) + [nil]).compactMap { id in grouped[id].map { InboxGroup(project: id, entries: $0) } }
+    }
+}
+
 enum SessionRowKind {
     case needsYou, running, unread, read
     var accessibilityPrefix: String {
@@ -596,6 +657,8 @@ struct SessionRow: View {
     let showsActions: Bool
     /// Running rows only. A colored edge and tag show who is doing the work.
     var source: SessionSource? = nil
+    /// The project's color, on rows that wait for you.
+    var tint: Color? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -617,7 +680,7 @@ struct SessionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(hovered ? ink.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(alignment: .leading) {
-            if let source { Capsule().fill(source.tint).frame(width: 3).padding(.vertical, 8) }
+            if let edge = source?.tint ?? tint { Capsule().fill(edge).frame(width: 3).padding(.vertical, 8) }
         }
         .contentShape(Rectangle())
     }
@@ -634,7 +697,7 @@ struct SessionRow: View {
 
     @ViewBuilder private var mark: some View {
         switch kind {
-        case .needsYou: Image(systemName: "questionmark.circle.fill").font(.system(size: 13)).foregroundColor(accent)
+        case .needsYou: Image(systemName: "questionmark.circle.fill").font(.system(size: 13)).foregroundColor(tint ?? accent)
         case .running: ProgressView().controlSize(.mini).scaleEffect(0.85)
         case .unread: Circle().fill(ink).frame(width: 7, height: 7)
         case .read: Color.clear
@@ -768,6 +831,6 @@ extension SessionSource {
 
 extension SessionCollection {
     var title: String {
-        switch self { case .recent: return "Inbox"; case .archived: return "Archive"; case .history: return "History"; case .saved: return "Links" }
+        switch self { case .recent: return "Inbox"; case .activity: return "Activity"; case .archived: return "Archive"; case .history: return "History"; case .saved: return "Links" }
     }
 }

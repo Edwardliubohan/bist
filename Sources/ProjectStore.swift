@@ -17,6 +17,8 @@ struct ProjectIntelligence {
     var observe: (ProjectEngineKind, String) async throws -> [String] = { _, _ in [] }
     /// The current portrait, empty for a first one, then what was noticed.
     var portrait: (ProjectEngineKind, String, [String]) async throws -> String = { _, _, _ in "" }
+    /// Minutes for each task, by id.
+    var estimate: (ProjectEngineKind, [FilingItem]) async throws -> [String: Int] = { _, _ in [:] }
 
     static func live(directory: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
                      environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
@@ -44,7 +46,8 @@ struct ProjectIntelligence {
                 await Task.detached(priority: .utility) { MessageHistoryReader(home: home).read(texts: texts) }.value
             },
             observe: { try await ProjectEngine(kind: $0).observe($1) },
-            portrait: { try await ProjectEngine(kind: $0).portrait($2, revising: $1) }
+            portrait: { try await ProjectEngine(kind: $0).portrait($2, revising: $1) },
+            estimate: { try await ProjectEngine(kind: $0).estimate($1) }
         )
     }
 }
@@ -109,6 +112,8 @@ private struct ProjectFile: Codable {
     var profiles: [ProjectProfile] = []
     var filings: [String: ProjectFiling] = [:]
     var settings = ProjectSettings()
+    /// Optional, so files from before it existed still open.
+    var plan: DayPlan? = nil
 }
 
 /// Projects are tags plus everything the tag records cannot hold. This store
@@ -134,13 +139,25 @@ final class ProjectStore: ObservableObject {
     @Published private(set) var briefing: Set<UUID> = []
     @Published private(set) var briefErrors: [UUID: String] = [:]
     @Published private(set) var filingNow = false
+    @Published private(set) var plan = DayPlan()
 
     static let confidenceFloor = 0.6
     static let briefLifetime: TimeInterval = 20 * 60 * 60
 
     let store: AppStore
     let intelligence: ProjectIntelligence
-    var projects: [TaskLabel] { store.labels }
+    /// The ones in play. Archived projects stay out of every list and picker.
+    var projects: [TaskLabel] { store.labels.filter { !isArchived($0.id) } }
+    var archived: [TaskLabel] {
+        store.labels.filter { isArchived($0.id) }.sorted { (profiles[$0.id]?.archivedAt ?? .distantPast) > (profiles[$1.id]?.archivedAt ?? .distantPast) }
+    }
+    func isArchived(_ id: UUID) -> Bool { profiles[id]?.archivedAt != nil }
+    /// A task is put away when every project it belongs to is.
+    func isArchived(_ task: TaskItem) -> Bool {
+        guard let projects = membership[task.id], !projects.isEmpty else { return false }
+        return projects.allSatisfy(isArchived)
+    }
+    var activeTasks: [TaskItem] { store.tasks.filter { !isArchived($0) } }
 
     private let url: URL
     private var unreadable = false
@@ -164,6 +181,8 @@ final class ProjectStore: ObservableObject {
     private var sessionCache: [String: (key: String, result: UUID?)] = [:]
     private var unsaved = false
     private var engineAgain = false
+    private var estimateTask: Task<Void, Never>?
+    private var estimateRetryAfter = Date.distantPast
     private var briefJobs: [UUID: Task<Void, Never>] = [:]
     private var automaticBrief: UUID?
     private var briefRetryAfter: [UUID: Date] = [:]
@@ -208,14 +227,15 @@ final class ProjectStore: ObservableObject {
         return filing
     }
 
-    var descriptors: [ProjectDescriptor] {
+    var descriptors: [ProjectDescriptor] { descriptors(of: projects) }
+    private func descriptors(of labels: [TaskLabel]) -> [ProjectDescriptor] {
         var examples: [UUID: [String]] = [:]
         for task in store.tasks.reversed() where !task.labelIDs.isEmpty {
             // Only learn from choices the person made or left standing by hand.
             guard filings[task.id.uuidString]?.manual ?? true else { continue }
             for id in task.labelIDs where examples[id, default: []].count < 12 { examples[id, default: []].append(task.title) }
         }
-        return store.labels.map { label in
+        return labels.map { label in
             let profile = profile(label.id)
             return ProjectDescriptor(id: label.id, name: label.name, goal: profile.goal, aliases: profile.aliases,
                                      folders: profile.folders, examples: examples[label.id] ?? [])
@@ -237,7 +257,8 @@ final class ProjectStore: ObservableObject {
         return result
     }
     private func refreshDescribed() {
-        let latest = descriptors
+        // Sessions still know an archived project, so they do not turn up as unfiled.
+        let latest = descriptors(of: store.labels)
         guard latest != described else { return }
         described = latest
         sessionCache.removeAll()
@@ -293,8 +314,16 @@ final class ProjectStore: ObservableObject {
 
     /// The last tag is the most recently added project, so new ones cycle hues.
     var nextColor: TaskLabelColor {
-        let used = Dictionary(grouping: store.labels, by: \.color).mapValues(\.count)
+        let used = Dictionary(grouping: projects, by: \.color).mapValues(\.count)
         return TaskLabelColor.allCases.min { (used[$0] ?? 0) < (used[$1] ?? 0) } ?? .blue
+    }
+
+    /// Puts a project away without touching anything in it. Restore brings it back whole.
+    func setArchived(_ id: UUID, _ archived: Bool, now: Date = Date()) {
+        guard label(id) != nil, isArchived(id) != archived else { return }
+        if archived { briefJobs[id]?.cancel() }
+        update(id) { $0.archivedAt = archived ? now : nil }
+        refreshDay()
     }
 
     func setSession(_ session: LocalAgentSession, project: UUID?) {
@@ -358,7 +387,9 @@ final class ProjectStore: ObservableObject {
             let kept = store.undoTaskIDs.union(taskIDs)
             let stale = filings.keys.filter { UUID(uuidString: $0).map { !kept.contains($0) } ?? false }
             stale.forEach { filings[$0] = nil }
-            changed = changed || !stale.isEmpty
+            let gone = Set(plan.due.keys).union(plan.estimates.keys).filter { UUID(uuidString: $0).map { !kept.contains($0) } ?? true }
+            gone.forEach { plan.due[$0] = nil; plan.estimates[$0] = nil }
+            changed = changed || !stale.isEmpty || !gone.isEmpty
         }
         if labelIDs != knownLabels {
             // Goals and notes outlive a removed tag so Undo brings back everything.
@@ -367,6 +398,7 @@ final class ProjectStore: ObservableObject {
         }
         if changed { save() }
         recompute()
+        refreshDay()
         scheduleFiling()
     }
 
@@ -404,7 +436,7 @@ final class ProjectStore: ObservableObject {
                                         profile: profiles[label.id], now: now)
         }
         if next != stats { stats = next }
-        let all = Self.stats(tasks: store.tasks, sessions: sessions, profile: nil, now: now)
+        let all = Self.stats(tasks: activeTasks, sessions: sessions, profile: nil, now: now)
         if all != overall { overall = all }
     }
 
@@ -427,8 +459,8 @@ final class ProjectStore: ObservableObject {
             result.progress = Double(result.doneRecently) / Double(result.open + result.doneRecently)
         }
         result.sessions = sessions.count
-        // An old unanswered question is history, not something waiting today.
-        result.waiting = sessions.filter { $0.needsInput || ($0.awaitingReply && now.timeIntervalSince($0.modifiedAt) < 3 * 86_400) }.count
+        // The same rule as the inbox, so the two never disagree.
+        result.waiting = sessions.filter(\.awaitingReply).count
         result.lastActivity = (tasks.flatMap { [$0.createdAt, $0.completedAt].compactMap { $0 } } + sessions.map(\.modifiedAt)).max()
         let roots = Set(open.map(\.id))
         result.nextTaskID = (open.first { $0.horizon == .shortTerm && !($0.parentID.map(roots.contains) ?? false) } ?? open.first)?.id
@@ -476,7 +508,7 @@ final class ProjectStore: ObservableObject {
     }
 
     private func scheduleFiling() {
-        guard settings.autoFile, !store.labels.isEmpty, !unreadable else { return }
+        guard settings.autoFile, !projects.isEmpty, !unreadable else { return }
         localTask?.cancel()
         localTask = Task { [weak self] in
             // Typing a title saves as it goes. Wait for the words to settle.
@@ -519,7 +551,7 @@ final class ProjectStore: ObservableObject {
         return true
     }
 
-    private var projectSignature: String { store.labels.map(\.name).sorted().joined(separator: "|") }
+    private var projectSignature: String { projects.map(\.name).sorted().joined(separator: "|") }
 
     private func scheduleEngineFiling() {
         guard settings.onboarded, settings.autoFile, Date() > engineRetryAfter else { return }
@@ -562,7 +594,7 @@ final class ProjectStore: ObservableObject {
             engineRetryAfter = now.addingTimeInterval(600)
             return
         }
-        let known = Set(store.labels.map(\.id))
+        let known = Set(projects.map(\.id))
         let byItem = Dictionary(results.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
         var decisions: [UUID: UUID] = [:]
         var records: [String: ProjectFiling] = [:]
@@ -600,6 +632,79 @@ final class ProjectStore: ObservableObject {
         recompute()
     }
 
+    // MARK: Today
+
+    func due(_ task: TaskItem) -> String? { plan.due[task.id.uuidString] }
+    func setDue(_ id: UUID, _ date: Date?, now: Date = Date()) {
+        plan.due[id.uuidString] = date.map { DayPlan.day($0) }
+        save()
+        refreshDay(now: now)
+    }
+    func setMinutes(_ id: UUID, _ minutes: Int?, now: Date = Date()) {
+        plan.estimates[id.uuidString] = minutes.map { TaskEstimate(minutes: $0, manual: true) }
+        save()
+        refreshDay(now: now)
+    }
+    func setBig(_ id: UUID, now: Date = Date()) {
+        plan.big = .init(day: DayPlan.day(now), taskID: id, chosen: true, settled: true)
+        save()
+    }
+    /// Lets the longest open task take over again, for a finished or unwanted pick.
+    func pickBigAgain(now: Date = Date()) {
+        let current = plan.big?.taskID
+        let open = activeTasks.filter { $0.id != current && !$0.completed }
+        guard let task = DayView.biggest(open, plan: plan, today: DayPlan.day(now)) else { return }
+        setBig(task.id, now: now)
+    }
+    func today(now: Date = Date()) -> DayView { DayView.make(activeTasks, plan: plan, today: DayPlan.day(now)) }
+
+    /// Picks one big thing for a new day and then leaves it alone. Finishing it
+    /// keeps it on the page, so the day's win stays in view.
+    func refreshDay(now: Date = Date()) {
+        let today = DayPlan.day(now)
+        let tasks = activeTasks
+        let candidates = DayView.candidates(tasks, plan: plan, today: today)
+        let unknown = candidates.filter { plan.estimate($0) == nil && !$0.isSample }
+        let asks = settings.onboarded && settings.sources.contains(.tasks) && now > estimateRetryAfter && intelligence.isInstalled(settings.engine)
+        if asks, !unknown.isEmpty { scheduleEstimates() }
+        if let big = plan.big, big.day == today, let task = tasks.first(where: { $0.id == big.taskID }),
+           big.settled || task.completed { return }
+        let pick = DayView.biggest(tasks, plan: plan, today: today).map {
+            DayPlan.Pick(day: today, taskID: $0.id, settled: unknown.isEmpty || !asks)
+        }
+        guard pick != plan.big else { return }
+        plan.big = pick
+        save(after: 0.4)
+    }
+
+    private func scheduleEstimates() {
+        guard estimateTask == nil else { return }
+        estimateTask = Task { [weak self] in
+            // New tasks often arrive in a burst. Ask about them together.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !Task.isCancelled { await self?.estimateTasks() }
+            self?.estimateTask = nil
+        }
+    }
+
+    func estimateTasks(now: Date = Date()) async {
+        guard settings.onboarded, settings.sources.contains(.tasks), intelligence.isInstalled(settings.engine) else { return }
+        let items = DayView.candidates(activeTasks, plan: plan, today: DayPlan.day(now))
+            .filter { plan.estimate($0) == nil && !$0.isSample }.prefix(40).map(Self.item)
+        guard !items.isEmpty else { return }
+        let answer = try? await intelligence.estimate(settings.engine, Array(items))
+        guard !Task.isCancelled else { return }
+        // Skipped rows wait too, or the same question would go out on every edit.
+        if (answer?.count ?? 0) < items.count { estimateRetryAfter = now.addingTimeInterval(3600) }
+        for item in items {
+            // Your own number may have arrived in the meantime.
+            guard let minutes = answer?[item.id], plan.estimates[item.id]?.manual != true else { continue }
+            plan.estimates[item.id] = TaskEstimate(minutes: minutes, title: item.title)
+        }
+        save()
+        refreshDay(now: now)
+    }
+
     // MARK: Learning and briefs
 
     func learn() {
@@ -621,6 +726,7 @@ final class ProjectStore: ObservableObject {
         learnTask?.cancel()
         portraitTask?.cancel()
         engineTask?.cancel()
+        estimateTask?.cancel()
         briefQueue?.cancel()
         briefJobs.values.forEach { $0.cancel() }
     }
@@ -847,7 +953,7 @@ final class ProjectStore: ObservableObject {
     /// Called as the panel opens. Works through the oldest briefs one by one.
     func refreshStaleBriefs(now: Date = Date()) {
         guard settings.onboarded, settings.autoBrief, briefQueue == nil, now > queueRetryAfter else { return }
-        let due = store.labels.map(\.id).filter { id in
+        let due = projects.map(\.id).filter { id in
             guard now > briefRetryAfter[id] ?? .distantPast else { return false }
             let value = stats[id] ?? ProjectStats()
             guard value.open + value.doneRecently + value.sessions > 0 else { return false }
@@ -923,6 +1029,7 @@ final class ProjectStore: ObservableObject {
             profiles = Dictionary(file.profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             filings = file.filings
             settings = file.settings
+            plan = file.plan ?? DayPlan()
         } catch {
             // Never write over something we could not read.
             unreadable = true
@@ -958,7 +1065,7 @@ final class ProjectStore: ObservableObject {
             encoder.dateEncodingStrategy = .iso8601
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let file = ProjectFile(profiles: profiles.values.sorted { $0.id.uuidString < $1.id.uuidString },
-                                   filings: filings, settings: settings)
+                                   filings: filings, settings: settings, plan: plan)
             try encoder.encode(file).write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             unsaved = false

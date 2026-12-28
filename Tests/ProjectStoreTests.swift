@@ -18,6 +18,8 @@ struct ProjectStoreTests {
         var history = MessageHistory()
         var parts: [String] = []
         var collected = 0
+        var estimated: [[String]] = []
+        var minutes: [String: Int] = [:]
         var observing: ((Int) throws -> Void)?
     }
     struct Offline: Error {}
@@ -60,7 +62,13 @@ struct ProjectStoreTests {
                         return [String(part.prefix(20))]
                     }
                 },
-                portrait: { _, current, notes in (current.isEmpty ? "You write in order." : current) + "\n\n" + notes.joined(separator: " ") })
+                portrait: { _, current, notes in (current.isEmpty ? "You write in order." : current) + "\n\n" + notes.joined(separator: " ") },
+                estimate: { _, items in
+                    await MainActor.run {
+                        calls.estimated.append(items.map(\.title))
+                        return Dictionary(uniqueKeysWithValues: items.compactMap { item in calls.minutes[item.title].map { (item.id, $0) } })
+                    }
+                })
         }
         func task(_ store: AppStore, _ title: String) -> TaskItem { store.tasks.first { $0.title == title }! }
 
@@ -456,6 +464,71 @@ struct ProjectStoreTests {
         me.flush()
         let reopened = ProjectStore(store: AppStore(directory: meFolder), intelligence: pretend(Calls()))
         expect(reopened.settings.personality?.text.hasPrefix("Direct.") == true, "An edited portrait survives a restart")
+
+        // Archiving
+        let shelfFolder = try folder("archive"), shelfCalls = Calls()
+        let shelfStore = AppStore(directory: shelfFolder)
+        shelfStore.tasks.map(\.id).forEach { _ = shelfStore.deleteTask(id: $0, includingSubtasks: true) }
+        let shelf = ProjectStore(store: shelfStore, intelligence: pretend(shelfCalls))
+        let keep = shelf.create(name: "Garden", color: .green, symbol: "leaf", goal: "Grow")!
+        let gone = shelf.create(name: "Boat", color: .blue, symbol: "globe", goal: "Float")!
+        shelfStore.addTask(title: "Paint the hull"); shelfStore.addTask(title: "Plant beans")
+        shelf.setTask(task(shelfStore, "Paint the hull").id, project: gone)
+        shelf.setTask(task(shelfStore, "Plant beans").id, project: keep)
+        shelf.setBig(task(shelfStore, "Paint the hull").id)
+        shelf.setArchived(gone, true)
+        expect(shelf.projects.contains { $0.id == keep } && !shelf.projects.contains { $0.id == gone } && shelf.archived.map(\.id) == [gone], "An archived project leaves every list")
+        expect(shelf.descriptors.contains { $0.id == keep } && !shelf.descriptors.contains { $0.id == gone }, "Nothing new is filed into it")
+        expect(shelfStore.tasks.count == 2 && shelf.activeTasks.map(\.title) == ["Plant beans"] && shelf.overall.open == 1, "Its tasks are hidden, not deleted")
+        expect(shelf.today().big?.title == "Plant beans", "The big thing never comes from an archived project")
+        shelfStore.addTask(title: "Boat paint order")
+        shelf.reconcile(); shelf.fileLocally()
+        expect(task(shelfStore, "Boat paint order").labelIDs.isEmpty, "Local filing skips it too")
+        shelf.flush()
+        let reshelved = ProjectStore(store: AppStore(directory: shelfFolder), intelligence: pretend(Calls()))
+        expect(reshelved.isArchived(gone), "Archiving survives a restart")
+        reshelved.setArchived(gone, false)
+        expect(reshelved.projects.contains { $0.id == gone } && reshelved.profile(gone).goal == "Float" && reshelved.tasks(in: gone).count == 1, "Restoring brings everything back")
+
+        // Today
+        let dayFolder = try folder("today"), dayCalls = Calls()
+        let dayStore = AppStore(directory: dayFolder)
+        dayStore.tasks.map(\.id).forEach { _ = dayStore.deleteTask(id: $0, includingSubtasks: true) }
+        let days = ProjectStore(store: dayStore, intelligence: pretend(dayCalls))
+        dayStore.addTask(title: "Email Sam"); dayStore.addTask(title: "Econ paper"); dayStore.addTask(title: "Read chapter")
+        days.reconcile()
+        expect(days.today().big?.title == "Econ paper" && dayCalls.estimated.isEmpty, "Before setup the guess stays on this Mac")
+        days.accept([])
+        dayCalls.minutes = ["Email Sam": 5, "Econ paper": 90, "Read chapter": 200]
+        let soon = Date().addingTimeInterval(86_400)
+        days.refreshDay(now: soon)
+        await days.estimateTasks(now: soon)
+        expect(dayCalls.estimated.first.map(Set.init) == ["Email Sam", "Econ paper", "Read chapter"] && days.today(now: soon).big?.title == "Read chapter", "The engine’s estimates choose the longest task")
+        await days.estimateTasks(now: soon)
+        expect(dayCalls.estimated.count == 1, "Known tasks are not asked about again")
+        let paper = task(dayStore, "Econ paper").id
+        days.setMinutes(paper, 600, now: soon)
+        days.refreshDay(now: soon)
+        expect(days.today(now: soon).big?.title == "Read chapter", "The day’s pick stays put once it is made")
+        _ = dayStore.setUserCompletion(id: task(dayStore, "Read chapter").id, completed: true)
+        days.refreshDay(now: soon)
+        expect(days.today(now: soon).big?.completed == true, "Finishing it keeps the win on the page")
+        days.pickBigAgain(now: soon)
+        expect(days.today(now: soon).big?.id == paper, "Another can be picked")
+        days.setDue(paper, soon, now: soon); days.setDue(task(dayStore, "Email Sam").id, Date(), now: soon)
+        expect(days.today(now: soon).due.map(\.title) == ["Email Sam"], "Overdue work is due, and the big thing is not listed twice")
+        days.flush()
+        let nextDay = ProjectStore(store: AppStore(directory: dayFolder), intelligence: pretend(Calls()))
+        expect(nextDay.plan.estimates[paper.uuidString]?.minutes == 600 && nextDay.due(task(dayStore, "Email Sam")) != nil, "Due dates and estimates survive a restart")
+        let kept = nextDay.settings.sources
+        nextDay.updateSettings { $0.sources = kept.subtracting([.tasks]) }
+        let silent = Calls()
+        let unshared = ProjectStore(store: AppStore(directory: dayFolder), intelligence: pretend(silent))
+        unshared.updateSettings { $0.sources = kept.subtracting([.tasks]) }
+        unshared.store.addTask(title: "Something new")
+        unshared.reconcile()
+        await unshared.estimateTasks()
+        expect(silent.estimated.isEmpty, "Tasks are never sent for estimates when that source is off")
         print("PASS: \(checks) project store checks")
     }
 }

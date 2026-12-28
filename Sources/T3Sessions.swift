@@ -133,22 +133,48 @@ enum SessionDigest {
     static func excerpt(_ text: String, limit: Int = 700) -> String {
         String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(limit))
     }
+    /// The question a message leaves open, or nil when nothing is being asked of you.
+    /// Only the closing counts. A question inside a report, a quote, code or a heading is not an ask.
     static func question(_ text: String) -> String? {
-        text.components(separatedBy: .newlines).last { line in
+        ask(text).map { String($0.lines[$0.index].trimmingCharacters(in: .whitespacesAndNewlines).prefix(800)) }
+    }
+    private static func ask(_ text: String) -> (lines: [String], index: Int)? {
+        let lines = text.components(separatedBy: .newlines)
+        var fenced = false
+        var content: [(index: Int, text: String, listed: Bool)] = []
+        for (index, line) in lines.enumerated() {
             let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (value.hasSuffix("?") || value.hasSuffix("？")) && !value.hasPrefix("```")
-        }.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(800)) }
+            if value.hasPrefix("```") || value.hasPrefix("~~~") { fenced.toggle(); continue }
+            guard !fenced, !value.isEmpty, !value.hasPrefix(">") else { continue }
+            let continuesItem = line.first?.isWhitespace == true && content.last?.listed == true
+            content.append((index, value, continuesItem || bullet(value) != nil || numbered(value)))
+        }
+        guard let position = content.lastIndex(where: { asks($0.text) }) else { return nil }
+        // After the question only its choices and one closing line may follow.
+        let after = content[(position + 1)...].drop { $0.listed }
+        guard after.count <= 1 else { return nil }
+        return (lines, content[position].index)
+    }
+    private static func asks(_ value: String) -> Bool {
+        let plain = value.trimmingCharacters(in: CharacterSet(charactersIn: "*_ "))
+        guard !value.hasPrefix("#"), plain.hasSuffix("?") || plain.hasSuffix("？") else { return false }
+        // A bullet that reports something and then wonders aloud is a note, not a request.
+        guard let item = bullet(value) else { return true }
+        return item.range(of: #"[.!;][*_)"”]*\s|[。！；]"#, options: .regularExpression) == nil
+    }
+    private static func bullet(_ value: String) -> String? {
+        ["- ", "* ", "• "].contains { value.hasPrefix($0) } ? String(value.dropFirst(2)) : nil
+    }
+    private static func numbered(_ value: String) -> Bool {
+        value.range(of: #"^\d{1,2}[.)]\s"#, options: .regularExpression) != nil
     }
     static func summary(_ text: String) -> String {
-        let lines = text.components(separatedBy: .newlines)
-        let questionIndex = lines.firstIndex { line in line.trimmingCharacters(in: .whitespaces).hasSuffix("?") }
-        let body = questionIndex.map { lines.prefix($0).joined(separator: "\n") } ?? text
+        let body = ask(text).map { $0.lines.prefix($0.index).joined(separator: "\n") } ?? text
         let paragraphs = body.components(separatedBy: "\n\n").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return String(paragraphs.prefix(2).joined(separator: "\n\n").prefix(800))
     }
     static func suggestions(_ text: String) -> [String] {
-        let lines = text.components(separatedBy: .newlines)
-        guard let question = question(text), let index = lines.lastIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == question }) else { return [] }
+        guard let (lines, index) = ask(text) else { return [] }
         // Only contiguous choices after a question qualify; earlier progress bullets do not.
         var choices: [String] = []
         for line in lines.dropFirst(index + 1) {

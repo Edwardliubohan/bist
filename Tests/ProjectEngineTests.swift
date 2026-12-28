@@ -65,7 +65,10 @@ struct ProjectEngineTests {
         if 'unsigned' in prompt:
             print('Not logged in',file=sys.stderr)
             sys.exit(1)
-        if 'results' in schema['properties']:
+        if 'results' in schema['properties'] and 'minutes' in json.dumps(schema):
+            assert option('--model' if claude else '-m') == ('haiku' if claude else 'gpt-6-luna')
+            result = dict(results=[dict(itemID='one',minutes=99999),dict(itemID='invented',minutes=30)])
+        elif 'results' in schema['properties']:
             assert option('--model' if claude else '-m') == ('haiku' if claude else 'gpt-6-luna')
             result = dict(results=[dict(itemID='one',projectID='11111111-1111-1111-1111-111111111111',confidence=1.2,reason='one two three four five six seven')])
             if 'extra-field' in prompt: result['junk'] = 1
@@ -94,6 +97,8 @@ struct ProjectEngineTests {
         func item(_ title: String) -> FilingItem { FilingItem(id: "one", title: "synthetic " + title) }
         for kind in ProjectEngineKind.allCases {
             let engine = ProjectEngine(kind: kind, executableOverride: executable.path, timeout: 90, gmail: probing ? .current() : GmailAccess(connected: true, widened: false, otherServers: ["mcp__other"]))
+            let minutes = try await engine.estimate([item("paper")])
+            precondition(minutes == ["one": 960], "Estimates are bounded and only for tasks that were asked about")
             let rows = try await engine.file([item("sk-1234567890123456789")], projects: [project])
             precondition(rows.first?.projectID == project.id && rows.first?.confidence == 1 && rows.first?.reason == "one two three four five six")
             let proposals = try await engine.discover(existing: [project], context: [], openTasks: [])

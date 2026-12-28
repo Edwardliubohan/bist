@@ -633,6 +633,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "1B2C60FBB9DDB27F45057CD0";
 		};
+		"77F212A33A04F5415D0497B2" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "../Sources/DayPlan.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"986951ABAA8F49898E13B245" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "77F212A33A04F5415D0497B2";
+		};
+		"25BB0B2333C9FE32DD12A8C9" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "../Sources/TodayViews.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"CDCA23E7F67E592B49B1C5F1" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "25BB0B2333C9FE32DD12A8C9";
+		};
 		"387D97506D2AB504F24C9B84" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -781,6 +801,8 @@
 				"91717741B60C616FBBF5A943",
 				"7664C0CA4BA1212B50FF7113",
 				"0A62C6DCB516A6C21FD15206",
+				"CDCA23E7F67E592B49B1C5F1",
+				"986951ABAA8F49898E13B245",
 				"936C79955DA2BC1DD9A0BE1B",
 				"1AAD6CCFD06E4FEE7328D229",
 				"350921F34579FA272BB9F020",
@@ -1221,6 +1243,8 @@
 				"F17ADD5045B03FA0D00ED84D",
 				"1B2C60FBB9DDB27F45057CD0",
 				"387D97506D2AB504F24C9B84",
+				"25BB0B2333C9FE32DD12A8C9",
+				"77F212A33A04F5415D0497B2",
 				"7E618A7A080D51863EFCC1E1",
 				"87BA1A90B3CC0896FDBB1F2C",
 				"E7F8D2ADDB61C4402C080C21",

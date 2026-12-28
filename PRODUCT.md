@@ -23,14 +23,16 @@ bist sits in the screen corner across all Spaces and reads local agent state (T3
 - Collapsed 48 × 48 corner control. The expanded panel starts at 680 × 600 points, resizes from native edges and remembers the chosen size across launches. It fits smaller screens without losing the preferred size. Hover preview of outstanding tasks.
 - Sessions refreshes T3 state every 3 s and local history every 20 s while open.
 - Replies go through T3's `thread send` CLI or `codex exec resume` / `claude --resume --print`. Structured questions and permission approvals must be answered in T3.
-- Opening an update archives its displayed revision. Unanswered questions stay in the inbox.
+- Opening an update archives its displayed revision. Unanswered questions stay in the inbox until a reply or "Doesn't need me".
 
 ## Capabilities and Constraints
 
 - Projects (a tag plus goal, note, milestones and brief) in a left rail on every screen. New work files itself, and a manual choice always wins.
-- Navigation is spatial. A project opens out of its card and closes back into it while tabs and the rail move the way you went. Surfaces stay neutral, and project color lives in the symbol and its ring only. Reduce Motion and keyboard navigation skip the movement.
+- Navigation is spatial. A project opens out of its card and closes back into it while tabs and the rail move the way you went. Surfaces stay neutral, and project color lives in the symbol, its ring, and the heading and edge of inbox groups. Reduce Motion and keyboard navigation skip the movement.
 - Tasks with Me and Agent columns, nesting, labels, Short term / Longer term, Past tasks, Undo.
-- Sessions collections are Inbox (Needs you, Running, Updates), Archive, Local history, Saved links (Links). Bobot jobs with questions and results.
+- Overview without a project is today's page. One big thing, then due today, then to do. Due dates and time estimates stay on the Mac.
+- Projects can be archived and restored. Archiving never deletes and is local to the Mac.
+- Sessions collections are Inbox (only what needs the owner, grouped and tinted by project), Activity (Running, Updates, Bobot results), Archive, Local history, Saved links (Links). Bobot jobs with questions and results.
 - bist only has each thread's latest response excerpt, not full history.
 - Must respect Reduce Motion and Reduce Transparency, keyboard navigation (⌘0–3, ⌘N, Escape, Tab), and never take Accessibility or Screen Recording permissions.
 - System font only (README commitment). Optional Supabase or private CloudKit sync for tasks, tags and notes. One chosen service at a time, with account-scoped access and explicit opt-in.

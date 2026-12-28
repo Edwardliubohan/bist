@@ -15,6 +15,8 @@ compile -module-cache-path "$PWD/build/module-cache" Sources/AgentResults.swift 
 build/tests/agent-results
 compile -module-cache-path "$PWD/build/module-cache" Sources/BistCore.swift Sources/LocalInbox.swift Sources/TaskViewState.swift Tests/TaskViewStateTests.swift -o build/tests/task-view-state
 build/tests/task-view-state
+compile -module-cache-path "$PWD/build/module-cache" Sources/BistCore.swift Sources/LocalInbox.swift Sources/DayPlan.swift Tests/DayPlanTests.swift -o build/tests/day-plan
+build/tests/day-plan
 compile -whole-module-optimization -D BIST_TESTING -module-cache-path "$PWD/build/module-cache" Sources/*.swift Tests/TaskDisclosureTests.swift -o build/tests/task-disclosure
 build/tests/task-disclosure
 python3 scripts/test-logo.py

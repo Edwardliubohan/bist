@@ -14,6 +14,8 @@ struct ProjectProfile: Codable, Identifiable, Equatable {
     var note = ""
     var milestones: [ProjectMilestone] = []
     var brief: ProjectBrief? = nil
+    /// Set while the project is put away. Its tasks, sessions and notes stay as they are.
+    var archivedAt: Date? = nil
 
     /// Means nobody picked a symbol, so one is worked out from the name.
     static let automaticSymbol = "circle.hexagongrid"
@@ -45,6 +47,7 @@ struct ProjectProfile: Codable, Identifiable, Equatable {
         note = try v.decodeIfPresent(String.self, forKey: .note) ?? ""
         milestones = try v.decodeIfPresent([ProjectMilestone].self, forKey: .milestones) ?? []
         brief = try v.decodeIfPresent(ProjectBrief.self, forKey: .brief)
+        archivedAt = try v.decodeIfPresent(Date.self, forKey: .archivedAt)
     }
 }
 

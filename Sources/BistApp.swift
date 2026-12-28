@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import SwiftUI
 
@@ -263,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var store: AppStore!
     var projects: ProjectStore?
     var preview: PreviewPanelController!
+    private var archivedTasks: AnyCancellable?
     var monitor: Any?
     var screenObserver: NSObjectProtocol?
     private(set) var transitionGeneration: UInt64 = 0
@@ -483,6 +485,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let projects = ProjectStore(store: store, directory: directory)
         self.projects = projects
         preview = PreviewPanelController(store: store)
+        archivedTasks = projects.objectWillChange
+            .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
+            .prepend(())
+            .sink { [weak self, weak projects] in
+                guard let projects else { return }
+                self?.preview.hidden = Set(projects.store.tasks.filter { projects.isArchived($0) }.map(\.id))
+            }
         state.hoverChanged = { [weak self] inside in self?.preview.cornerHoverChanged(inside) }
         state.syncPreviewPreferences = { [weak self] motion in
             guard let self else { return }
@@ -604,7 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if state.expanded, event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.command, .control],
            event.keyCode == 125 || event.keyCode == 126 {
-            state.moveProject(event.keyCode == 125 ? 1 : -1, among: store.labels.map(\.id))
+            state.moveProject(event.keyCode == 125 ? 1 : -1, among: projects?.projects.map(\.id) ?? store.labels.map(\.id))
             return nil
         }
         if event.modifierFlags.contains(.command) {
@@ -822,7 +831,7 @@ struct BistView: View {
     }
     @Environment(\.accessibilityReduceTransparency) var reduceTransparency
     @Environment(\.accessibilityReduceMotion) var reduceMotion
-    var active: [TaskItem] { store.tasks.filter { !$0.completed } }
+    var active: [TaskItem] { projects.activeTasks.filter { !$0.completed } }
     var opaque: Bool { state.opaque || reduceTransparency }
     var motion: Animation? { reduceMotion || state.reduced ? nil : .easeInOut(duration: PanelMotion.duration) }
     var body: some View {
@@ -883,6 +892,7 @@ struct BistView: View {
             guard state.expanded else { return }
             projects.refreshStaleBriefs()
             projects.refreshPortrait()
+            projects.refreshDay()
             // Sessions refreshes itself every few seconds while it is on screen.
             while !Task.isCancelled {
                 if state.selectedTab != 1 { await localSessions.refresh() }
@@ -890,9 +900,12 @@ struct BistView: View {
             }
         }
         .onReceive(localSessions.$scan) { _ in
-            DispatchQueue.main.async { projects.updateSessions(localSessions.inboxSessions) }
+            DispatchQueue.main.async { projects.updateSessions(sessionBrowser.applyHandled(localSessions.inboxSessions)) }
         }
-        .onChange(of: store.labels.map(\.id), initial: true) { _, ids in
+        .onReceive(sessionBrowser.$readDates) { _ in
+            DispatchQueue.main.async { projects.updateSessions(sessionBrowser.applyHandled(localSessions.inboxSessions)) }
+        }
+        .onChange(of: projects.projects.map(\.id), initial: true) { _, ids in
             state.stage.order = ids
             if let id = state.selectedProject, !ids.contains(id) { state.selectProject(nil) }
         }
@@ -1057,17 +1070,19 @@ struct BistView: View {
         ProjectActions(
             openTask: { state.detailID = $0 },
             openSession: { session in
-                sessionBrowser.collection = sessionBrowser.isRead(session) ? .archived : .recent
+                sessionBrowser.collection = session.awaitingReply ? .recent : sessionBrowser.isRead(session) ? .archived : .activity
                 state.selectTab(1)
                 DispatchQueue.main.async { sessionBrowser.selectedID = session.id }
             },
             openTab: { state.selectTab($0) }, selectProject: { state.selectProject($0, from: $1) },
             newProject: { state.projectForm = .new }, editProject: { state.projectForm = .edit($0) },
-            learn: { state.showLearn = true }, addTask: { state.selectTab(0); state.focusAddToken += 1 })
+            learn: { state.showLearn = true }, addTask: { state.selectTab(0); state.focusAddToken += 1 },
+            refreshSessions: { await localSessions.refresh(forceHistory: true) })
     }
     var taskContent: some View {
         ChecklistPane(store: store, openTask: { state.detailID = $0 }, focusRequest: state.focusAddToken, reducedMotion: reduceMotion || state.reduced, viewState: checklistViewState,
-                      scope: scope, members: scope.map { Set(projects.tasks(in: $0.id).map(\.id)) }, projects: projects)
+                      scope: scope, members: scope.map { Set(projects.tasks(in: $0.id).map(\.id)) }
+                        ?? (projects.archived.isEmpty ? nil : Set(projects.activeTasks.map(\.id))), projects: projects)
     }
     @ViewBuilder var bottomStatus: some View {
         if let error = store.storeError { Text(error).font(.system(size: 10)).foregroundColor(danger).lineLimit(3) }

@@ -93,6 +93,19 @@ private struct ProjectSettingsSection: View {
             KitSwitch(title: "Keep briefs up to date", detail: "Once a day per project, when you open bist.",
                       isOn: Binding(get: { projects.settings.autoBrief }, set: { on in projects.updateSettings { $0.autoBrief = on } }))
             KitAction(projects.settings.onboarded ? "Look for projects again" : "Learn my projects", symbol: "sparkles", action: learn)
+            if !projects.archived.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    KitHeading(title: "Archived projects", count: projects.archived.count)
+                    ForEach(projects.archived) { label in
+                        HStack(spacing: 10) {
+                            ProjectGlyph(symbol: projects.symbol(label), tint: label.color.tint, size: 24)
+                            Text(label.name).font(BistType.body).lineLimit(1)
+                            Spacer(minLength: 8)
+                            KitAction("Restore", symbol: "arrow.uturn.backward") { projects.setArchived(label.id, false) }
+                        }.frame(height: 36)
+                    }
+                }.padding(.top, 4)
+            }
         }
     }
 }

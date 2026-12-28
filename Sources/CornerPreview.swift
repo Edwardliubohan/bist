@@ -14,6 +14,8 @@ final class PreviewReveal: ObservableObject {
     @Published var shown = false
     @Published var reduced = false
     @Published var origin = CGPoint(x: 1, y: 0)
+    /// Tasks in archived projects, which stay out of the list.
+    @Published var hidden: Set<UUID> = []
 }
 
 @MainActor
@@ -32,6 +34,14 @@ final class PreviewPanelController {
     private var revealGeneration: UInt64 = 0
     private var geometryDirty = false
     var reducedMotion = false { didSet { reveal.reduced = reducedMotion } }
+    var hidden: Set<UUID> {
+        get { reveal.hidden }
+        set {
+            guard newValue != reveal.hidden else { return }
+            reveal.hidden = newValue
+            if interaction.isExpanded { geometryDirty = true } else { updateGeometry() }
+        }
+    }
     var isVisible: Bool { interaction.isVisible }
     var isRevealed: Bool { reveal.shown }
     #if BIST_TESTING
@@ -120,7 +130,7 @@ final class PreviewPanelController {
     }
 
     private var contentHeight: CGFloat {
-        let selection = PreviewTaskSelection(store.tasks, isOutstanding: { !$0.completed }, isShortTerm: { $0.horizon == .shortTerm })
+        let selection = PreviewTaskSelection(store.tasks, isOutstanding: { !$0.completed && !reveal.hidden.contains($0.id) }, isShortTerm: { $0.horizon == .shortTerm })
         return selection.contentHeight
     }
 
@@ -268,7 +278,7 @@ private struct HoverTaskPreview: View {
     let onHover: (Bool) -> Void
     private let secondary = muted
     private var selection: PreviewTaskSelection<TaskItem> {
-        PreviewTaskSelection(store.tasks, isOutstanding: { !$0.completed }, isShortTerm: { $0.horizon == .shortTerm })
+        PreviewTaskSelection(store.tasks, isOutstanding: { !$0.completed && !reveal.hidden.contains($0.id) }, isShortTerm: { $0.horizon == .shortTerm })
     }
     var body: some View {
         VStack(spacing: 0) {

@@ -2,7 +2,7 @@ import Foundation
 import Combine
 import Darwin
 
-enum SessionCollection: String, CaseIterable { case recent, archived, saved, history }
+enum SessionCollection: String, CaseIterable { case recent, activity, archived, saved, history }
 
 struct SessionWorkspace: Identifiable {
     let directory: String
@@ -42,10 +42,26 @@ final class SessionBrowserState: ObservableObject {
     func isRead(_ session: LocalAgentSession) -> Bool { (readDates[session.id] ?? .distantPast) >= session.modifiedAt }
     @discardableResult func read(_ session: LocalAgentSession) -> Bool { read([session]) }
     /// One locked write for any number of updates, so Mark all read cannot hide a partial failure.
-    @discardableResult func read(_ sessions: [LocalAgentSession]) -> Bool {
+    @discardableResult func read(_ sessions: [LocalAgentSession]) -> Bool { mark(sessions, handled: false) }
+    /// "Doesn't need me." Clears a question at this revision. The thread's next message can ask again.
+    @discardableResult func handle(_ session: LocalAgentSession) -> Bool { mark([session], handled: true) }
+    func applyHandled(_ sessions: [LocalAgentSession]) -> [LocalAgentSession] {
+        sessions.map { session in
+            guard let date = readDates[Self.handledKey(session)], date >= session.modifiedAt else { return session }
+            var session = session
+            session.handled = true
+            return session
+        }
+    }
+    private static func handledKey(_ session: LocalAgentSession) -> String { "handled:\(session.id)" }
+    private func mark(_ sessions: [LocalAgentSession], handled: Bool) -> Bool {
         guard !sessions.isEmpty else { return true }
         func mark(_ dates: inout [String: Date]) {
-            for session in sessions { dates[session.id] = max(dates[session.id] ?? .distantPast, session.modifiedAt) }
+            for session in sessions {
+                for key in handled ? [session.id, Self.handledKey(session)] : [session.id] {
+                    dates[key] = max(dates[key] ?? .distantPast, session.modifiedAt)
+                }
+            }
         }
         do {
             var dates = readDates

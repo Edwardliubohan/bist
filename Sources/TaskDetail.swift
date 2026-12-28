@@ -144,6 +144,7 @@ private struct TaskInspectorContent: View {
                       select: { if $0 != task.horizon || task.parentID != nil { _ = store.moveTask(id: taskID, to: .list($0)) } }) { active in
                 KitPropertyLabel(title: "When", value: task.horizon.title, symbol: task.horizon == .shortTerm ? "sun.max" : "calendar", hovered: active)
             }.help(task.parentID == nil ? "" : "Changing this moves the task and its subtasks out of its parent.")
+            if let projects { DayProperties(task: task, projects: projects) }
             KitPicker(title: "Parent", selection: task.parentID,
                       options: [KitOption(id: UUID?.none, title: "None")] + parents.map { KitOption(id: Optional($0.id), title: $0.title) },
                       select: { _ = store.reparentTask(id: taskID, parentID: $0) }) { active in
