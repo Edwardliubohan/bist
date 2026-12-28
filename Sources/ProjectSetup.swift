@@ -241,9 +241,10 @@ private struct PersonalitySection: View {
                     1. Connect your iPhone to this Mac with a cable and pick it in Finder.
                     2. Choose “Back up all of the data on your iPhone to this Mac”.
                     3. Leave “Encrypt local backup” off. bist can’t open a locked backup.
-                    4. Press Back Up Now, then come back here.
+                    4. Turn on “Show this iPhone when on Wi-Fi”, so later backups don’t need the cable.
+                    5. Press Apply, then Back Up Now, and come back here.
 
-                    WeChat locks its history on the Mac, but the copy in an iPhone backup is readable. An unlocked backup holds a lot of private data, so delete it in Finder when you’re done.
+                    WeChat locks its history on the Mac, but the copy in an iPhone backup is readable. New WeChat messages arrive with each new backup. An unlocked backup holds a lot of private data, so only keep one if you’re fine with that on this Mac.
                     """).font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -272,6 +273,8 @@ private struct PersonalitySection: View {
                     .frame(height: 220).padding(8).background(ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .accessibilityLabel("Your personality")
                 Text(caption(portrait)).font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+                KitSwitch(title: "Keep it up to date", detail: "About once a day, new messages go to \(projects.settings.engine.title) and it revises this",
+                          isOn: Binding(get: { projects.settings.keepPersonality }, set: { on in projects.updateSettings { $0.keepPersonality = on } }))
                 KitAction("Delete portrait", symbol: "trash") { projects.updateSettings { $0.personality = nil } }
             }
         }
@@ -313,7 +316,7 @@ private struct PersonalitySection: View {
     }
     private func caption(_ portrait: Personality) -> String {
         let span = [portrait.from, portrait.to].compactMap { $0?.formatted(.dateTime.month().year()) }.joined(separator: " to ")
-        return "From \(portrait.messages.formatted()) messages\(portrait.weChat > 0 ? ", WeChat included" : ""), \(span). \(portrait.gaps.isEmpty ? "" : portrait.gaps + ". ")Edit anything that’s wrong. Learning and briefs use this, and reading again replaces it."
+        return "From \(portrait.messages.formatted()) messages\(portrait.weChat > 0 ? ", WeChat included" : ""), \(span). \(portrait.gaps.isEmpty ? "" : portrait.gaps + ". ")Edit anything that’s wrong. Learning and briefs use this. Reading again starts over and replaces your edits."
     }
 }
 

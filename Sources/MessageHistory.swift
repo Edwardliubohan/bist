@@ -11,6 +11,21 @@ struct Personality: Codable, Equatable {
     var generatedAt: Date
     /// Says so when some of the history could not be read.
     var gaps = ""
+    /// The newest message already read from each place. WeChat has its own,
+    /// because an iPhone backup arrives later than the messages in it.
+    var messagesThrough: Date?
+    var weChatThrough: Date?
+}
+
+extension Personality {
+    /// Marks these messages as read.
+    mutating func include(_ history: MessageHistory) {
+        weChat += history.lines.filter(\.weChat).count
+        from = [from, history.lines.first?.date].compactMap { $0 }.min()
+        to = [to, history.lines.last?.date].compactMap { $0 }.max()
+        messagesThrough = history.lines.last { !$0.weChat }?.date ?? messagesThrough
+        weChatThrough = history.lines.last(where: \.weChat)?.date ?? weChatThrough
+    }
 }
 
 /// Everything the person has written in Messages and WeChat, oldest first.
@@ -29,6 +44,13 @@ struct MessageHistory: Sendable, Equatable {
     var weChatBackup: Date?
     /// WeChat packs some texts with a dictionary that only ships inside its own app.
     var packed = 0
+
+    /// Only what a portrait has not read yet.
+    func since(_ portrait: Personality) -> MessageHistory {
+        var new = self
+        new.lines = lines.filter { $0.date > ($0.weChat ? portrait.weChatThrough : portrait.messagesThrough) ?? .distantPast }
+        return new
+    }
 
     static let partSize = 40_000
     static let partLimit = 24

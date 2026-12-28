@@ -58,7 +58,7 @@ struct ProjectStoreTests {
                         return [String(part.prefix(20))]
                     }
                 },
-                portrait: { _, notes in "You write in order.\n\n" + notes.joined(separator: " ") })
+                portrait: { _, current, notes in (current.isEmpty ? "You write in order." : current) + "\n\n" + notes.joined(separator: " ") })
         }
         func task(_ store: AppStore, _ title: String) -> TaskItem { store.tasks.first { $0.title == title }! }
 
@@ -401,6 +401,39 @@ struct ProjectStoreTests {
         await me.runPortrait()
         expect(me.portraitError != nil && me.settings.personality == portrait && meCalls.parts.count <= 3, "A usage limit stops early and keeps the old portrait")
         meCalls.observing = nil
+        // New messages revise it
+        meCalls.parts = []
+        await me.updatePortrait()
+        expect(meCalls.parts.isEmpty && me.settings.personality == portrait, "Nothing new means nothing is sent")
+        let later = Date(timeIntervalSince1970: 7000 * 86_400)
+        meCalls.history.lines += (0..<25).map { .init(text: "fresh \($0)", date: later.addingTimeInterval(Double($0)), weChat: false) }
+        me.updateSettings { $0.personality?.text = "My own words." }
+        await me.updatePortrait()
+        expect(meCalls.parts.count == 1 && !meCalls.parts[0].contains("message number"), "Only new messages are sent")
+        expect(me.settings.personality?.text.hasPrefix("My own words.") == true && me.settings.personality?.messages == 6025, "An update builds on your edits")
+        meCalls.parts = []
+        // A backup made later still brings its older WeChat messages.
+        let read = me.settings.personality!.weChatThrough!
+        meCalls.history.lines += (0..<25).map { .init(text: "wechat \($0)", date: read.addingTimeInterval(Double($0 + 1)), weChat: true) }
+        meCalls.history.lines.sort { $0.date < $1.date }
+        meCalls.observing = { _ in throw Offline() }
+        await me.updatePortrait()
+        expect(me.settings.personality?.messages == 6025, "A failed update changes nothing")
+        meCalls.observing = nil
+        await me.updatePortrait()
+        expect(me.settings.personality?.messages == 6050 && meCalls.parts.last?.contains("wechat 0") == true, "Late WeChat messages are still read")
+        meCalls.history.lines += (0..<25).map { .init(text: "later \($0)", date: later.addingTimeInterval(9000 + Double($0)), weChat: false) }
+        me.updateSettings { $0.keepPersonality = false }
+        me.refreshPortrait(now: Date().addingTimeInterval(1e7))
+        try await Task.sleep(for: .milliseconds(100))
+        expect(me.settings.personality?.messages == 6050, "Switched off, nothing is read")
+        me.updateSettings { $0.keepPersonality = true }
+        me.refreshPortrait()
+        try await Task.sleep(for: .milliseconds(100))
+        expect(me.settings.personality?.messages == 6050, "A fresh portrait waits a day")
+        me.refreshPortrait(now: Date().addingTimeInterval(1e7))
+        for _ in 0..<50 where me.settings.personality?.messages == 6050 { try await Task.sleep(for: .milliseconds(20)) }
+        expect(me.settings.personality?.messages == 6075, "Opening the panel later brings it up to date")
         me.updateSettings { $0.personality?.text = String(repeating: "Direct. ", count: 300) }
         me.flush()
         let reopened = ProjectStore(store: AppStore(directory: meFolder), intelligence: pretend(Calls()))

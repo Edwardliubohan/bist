@@ -143,16 +143,20 @@ struct ProjectEngine: Sendable {
         return strings(notes.observations, 15, 400)
     }
 
-    /// Everything observed, in time order, becomes one portrait.
-    func portrait(_ notes: [String]) async throws -> String {
+    /// Everything observed, in time order, becomes one portrait. Given the
+    /// current one, it revises that instead of starting over.
+    func portrait(_ notes: [String], revising current: String = "") async throws -> String {
         struct Portrait: Decodable {
             struct Section: Decodable { let title, detail: String }
             let summary: String
             let sections: [Section]
         }
+        let revision = "The current portrait covers years and includes the person's own corrections. Keep what it says and its wording, and change only what the new observations clearly add or contradict. "
+        var data = ["observations": try encode(strings(notes, 400, 400))]
+        if !current.isEmpty { data["currentPortrait"] = try encode(clean(current, 12_000)) }
         let result: Portrait = try await request("""
-        These observations come from one person's own messages, oldest first. Write a portrait of them in second person, honest and specific, including habits that get in their way. No hype, flattery, colons or em dashes. Give a summary of at most three sentences, then four to seven sections of two to four sentences, such as how you talk, how you decide, what you care about, how you treat people, how you work, how you have changed. Drop anything seen only once or contradicted. Say when evidence is thin. \(Self.portraitLimits)
-        """, data: ["observations": try encode(strings(notes, 400, 400))], schema: .object([
+        \(current.isEmpty ? "" : revision)These observations come from one person's own messages, oldest first. Write a portrait of them in second person, honest and specific, including habits that get in their way. No hype, flattery, colons or em dashes. Give a summary of at most three sentences, then four to seven sections of two to four sentences, such as how you talk, how you decide, what you care about, how you treat people, how you work, how you have changed. Drop anything seen only once or contradicted. Say when evidence is thin. \(Self.portraitLimits)
+        """, data: data, schema: .object([
             "summary": .text, "sections": .array(.object(["title": .text, "detail": .text]))]))
         let summary = clean(result.summary, 700)
         guard !summary.isEmpty else { throw ProjectEngineError.badOutput }

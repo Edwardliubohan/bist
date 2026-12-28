@@ -43,7 +43,7 @@ Every request carries task titles, project goals and folder names. Filing also s
 | claude-mem | its SQLite summaries, read only |
 | Email | the Gmail connector on the Claude account, search and read tools only |
 | Messages | `chat.db`, read only, needs Full Disk Access |
-| Your personality | messages you sent, from `chat.db` and from WeChat in an unencrypted iPhone backup, only when you press the button |
+| Your personality | messages you sent, from `chat.db` and from WeChat in an unencrypted iPhone backup, started by a button, then revised with new messages about once a day unless switched off |
 | Project notes | that project's own note, for its brief only |
 | About me | pasted text, for memories kept only on claude.ai or chatgpt.com |
 

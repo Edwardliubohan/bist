@@ -882,6 +882,7 @@ struct BistView: View {
         .task(id: state.expanded) {
             guard state.expanded else { return }
             projects.refreshStaleBriefs()
+            projects.refreshPortrait()
             // Sessions refreshes itself every few seconds while it is on screen.
             while !Task.isCancelled {
                 if state.selectedTab != 1 { await localSessions.refresh() }

@@ -55,7 +55,7 @@ struct ProjectEngineTests {
             assert 'Only search Gmail' not in prompt
             schema = json.load(open(option('--output-schema')))
         assert schema['additionalProperties'] == False
-        if 'hang' in prompt:
+        if 'synthetic hang' in prompt:
             signal.signal(signal.SIGTERM,signal.SIG_IGN)
             (root/'pid').write_text(str(os.getpid()))
             time.sleep(30)
@@ -74,6 +74,7 @@ struct ProjectEngineTests {
             result = dict(observations=['You joke synthetic']*20)
         elif 'sections' in schema['properties']:
             assert 'You joke' in prompt and 'Never diagnose' in prompt
+            assert ('revise-me' in prompt) == ('current portrait covers' in prompt)
             result = dict(summary='You joke.',sections=[dict(title='How you talk',detail='Short.')]*9)
         elif 'proposals' in schema['properties']:
             result = dict(proposals=[dict(existingID=None,name='Synthetic',symbol='book',color='blue',goal='read',aliases=[],folders=[],reason='books')])
@@ -104,6 +105,7 @@ struct ProjectEngineTests {
             precondition(!notes.isEmpty && notes.count <= 15)
             let portrait = try await engine.portrait(notes)
             precondition(portrait.hasPrefix("You joke.\n\nHow you talk\nShort.") && portrait.components(separatedBy: "How you talk").count == 8)
+            _ = try await engine.portrait(notes, revising: "revise-me")
             let strangers = try await engine.file([item("unknown")], projects: [ProjectDescriptor(id: UUID(), name: "other")])
             precondition(strangers.isEmpty, "An answer naming an unknown project is dropped, not trusted")
             for title in ["extra-field", "unsigned"] {
