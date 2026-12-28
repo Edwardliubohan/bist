@@ -8,7 +8,14 @@ struct ProjectRail: View {
     @ObservedObject var state: PanelState
     let compact: Bool
     @Namespace private var selection
+    @State private var lifted: Lift?
+    @GestureState private var dragging = false
     @Environment(\.bistReduced) private var reduced
+
+    /// The project being carried, and how far from its own place.
+    private struct Lift { let id: UUID; var offset: CGFloat }
+    private static let spacing: CGFloat = 2
+    private static let step = RailMetrics.rowHeight + spacing
 
     static let wideWidth: CGFloat = 172
     static let compactWidth: CGFloat = 50
@@ -18,7 +25,7 @@ struct ProjectRail: View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: 48).contentShape(Rectangle())
                 .bistInteractionRegion(.drag).accessibilityHidden(true)
-            row(id: nil, name: "Everything", count: projects.overall.open, attention: projects.overall.waiting > 0) {
+            row(id: nil, name: "Everything", count: projects.overall.open, waiting: projects.overall.waiting) {
                 ZStack {
                     Circle().fill(ink.opacity(0.08))
                     Image(systemName: "square.grid.2x2.fill").font(.system(size: 9)).foregroundColor(ink.opacity(0.75))
@@ -29,21 +36,35 @@ struct ProjectRail: View {
                     .padding(.leading, 16).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
             }
             ScrollView {
-                VStack(spacing: 2) {
+                VStack(spacing: Self.spacing) {
                     ForEach(store.labels) { label in
                         let stats = projects.stats[label.id] ?? ProjectStats()
-                        row(id: label.id, name: label.name, count: stats.open,
-                            attention: stats.health == .needsYou || stats.health == .blocked) {
+                        row(id: label.id, name: label.name, count: stats.open, waiting: stats.waiting) {
                             ProjectGlyph(symbol: projects.symbol(label), tint: label.color.tint, size: 24, progress: stats.progress)
                         }
+                        .modifier(LiftedRow(lifted: lifted?.id == label.id, reduced: reduced))
+                        .offset(y: shift(label.id))
+                        .animation(lifted?.id == label.id ? nil : BistMotion.slide(reduced), value: landing)
+                        .zIndex(lifted?.id == label.id ? 1 : 0)
+                        .highPriorityGesture(reorder(label.id))
                         .contextMenu {
+                            Button("Move up") { move(label.id, by: -1) }.disabled(label.id == store.labels.first?.id)
+                            Button("Move down") { move(label.id, by: 1) }.disabled(label.id == store.labels.last?.id)
+                            Divider()
                             Button("Edit project…") { state.projectForm = .edit(label.id) }
                             Button("Refresh brief") { Task { await projects.refreshBrief(label.id) } }
                                 .disabled(!projects.settings.onboarded)
                         }
+                        .accessibilityAction(named: "Move up") { move(label.id, by: -1) }
+                        .accessibilityAction(named: "Move down") { move(label.id, by: 1) }
                     }
                     newProject
                 }.padding(.bottom, 8).background(OverlayScrollStyle())
+                    .coordinateSpace(name: "rail")
+            }
+            // A cancelled drag never reaches onEnded. Put the row back.
+            .onChange(of: dragging) { _, active in
+                if !active, lifted != nil { withAnimation(BistMotion.slide(reduced)) { lifted = nil } }
             }
             footer
         }
@@ -55,11 +76,45 @@ struct ProjectRail: View {
         .accessibilityElement(children: .contain).accessibilityLabel("Projects")
     }
 
-    private func row<Glyph: View>(id: UUID?, name: String, count: Int, attention: Bool, @ViewBuilder glyph: () -> Glyph) -> some View {
-        RailRow(name: name, count: count, attention: attention, selected: state.selectedProject == id, compact: compact,
+    private func row<Glyph: View>(id: UUID?, name: String, count: Int, waiting: Int, @ViewBuilder glyph: () -> Glyph) -> some View {
+        RailRow(name: name, count: count, waiting: waiting, selected: state.selectedProject == id, compact: compact,
                 space: selection, glyph: glyph(),
                 select: { state.selectProject(id) },
                 drop: { taskID in projects.setTask(taskID, project: id) })
+    }
+
+    /// Where the carried project would land if it were let go now.
+    private var landing: Int? {
+        guard let lifted, let from = store.labels.firstIndex(where: { $0.id == lifted.id }) else { return nil }
+        return min(store.labels.count - 1, max(0, from + Int((lifted.offset / Self.step).rounded())))
+    }
+    /// The carried row follows the pointer and the ones it passes step aside.
+    private func shift(_ id: UUID) -> CGFloat {
+        guard let lifted, let landing, let from = store.labels.firstIndex(where: { $0.id == lifted.id }),
+              let index = store.labels.firstIndex(where: { $0.id == id }) else { return 0 }
+        if index == from {
+            return min(CGFloat(store.labels.count - 1 - from) * Self.step, max(-CGFloat(from) * Self.step, lifted.offset))
+        }
+        if index > from && index <= landing { return -Self.step }
+        if index < from && index >= landing { return Self.step }
+        return 0
+    }
+    private func reorder(_ id: UUID) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named("rail"))
+            .updating($dragging) { _, active, _ in active = true }
+            .onChanged { value in lifted = Lift(id: id, offset: value.translation.height) }
+            .onEnded { value in
+                lifted = Lift(id: id, offset: value.translation.height)
+                let target = landing
+                withAnimation(BistMotion.slide(reduced)) {
+                    if let target { store.moveLabel(id: id, to: target) }
+                    lifted = nil
+                }
+            }
+    }
+    private func move(_ id: UUID, by step: Int) {
+        guard let index = store.labels.firstIndex(where: { $0.id == id }) else { return }
+        withAnimation(BistMotion.slide(reduced)) { _ = store.moveLabel(id: id, to: index + step) }
     }
 
     private var newProject: some View {
@@ -92,10 +147,30 @@ struct ProjectRail: View {
     }
 }
 
+private enum RailMetrics { static let rowHeight: CGFloat = 36 }
+
+private struct LiftedRow: ViewModifier {
+    let lifted: Bool
+    let reduced: Bool
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if lifted {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(ivory)
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(surfaceHighlight.opacity(0.9)))
+                        .shadow(color: .black.opacity(0.18), radius: 7, y: 3).padding(.horizontal, 8)
+                }
+            }
+            .scaleEffect(lifted && !reduced ? 1.03 : 1)
+            .animation(BistMotion.quick(reduced), value: lifted)
+    }
+}
+
 private struct RailRow<Glyph: View>: View {
     let name: String
     let count: Int
-    let attention: Bool
+    /// Agent sessions here that stopped to ask something.
+    let waiting: Int
     let selected: Bool
     let compact: Bool
     let space: Namespace.ID
@@ -110,7 +185,7 @@ private struct RailRow<Glyph: View>: View {
         BistButton(focusRadius: 9, action: select) {
             HStack(spacing: 9) {
                 glyph.overlay(alignment: .topTrailing) {
-                    if attention {
+                    if waiting > 0 {
                         Circle().fill(accent).frame(width: 7, height: 7)
                             .overlay(Circle().strokeBorder(ivory, lineWidth: 1.25)).offset(x: 2, y: -1)
                     }
@@ -125,7 +200,7 @@ private struct RailRow<Glyph: View>: View {
                     }
                 }
             }
-            .padding(.horizontal, compact ? 5 : 8).frame(height: 36)
+            .padding(.horizontal, compact ? 5 : 8).frame(height: RailMetrics.rowHeight)
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .background {
                 if targeted {
@@ -154,8 +229,11 @@ private struct RailRow<Glyph: View>: View {
             }
             return true
         }
-        .help(compact ? name : "")
-        .accessibilityLabel("\(name), \(count) open\(attention ? ", needs you" : "")")
+        .help([compact ? name : nil, waitingText].compactMap { $0 }.joined(separator: ". "))
+        .accessibilityLabel("\(name), \(count) open\(waitingText.map { ", " + $0 } ?? "")")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    private var waitingText: String? {
+        waiting == 0 ? nil : waiting == 1 ? "1 session is waiting for your reply" : "\(waiting) sessions are waiting for your reply"
     }
 }

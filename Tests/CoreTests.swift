@@ -225,6 +225,10 @@ struct CoreTests {
         expect(!hierarchy.addLabel(name: "", color: .gray) && !hierarchy.addLabel(name: "Two\nLines", color: .gray), "empty and multiline label names rejected")
         expect(!hierarchy.addLabel(name: "Two\u{2028}Lines", color: .gray) && !hierarchy.addLabel(name: "Two\u{2029}Paragraphs", color: .gray), "Unicode line separators rejected in labels")
         expect(!hierarchy.addLabel(name: String(repeating: "x", count: 41), color: .gray), "overlong label rejected")
+        let labelOrder = hierarchy.labels.map(\.id)
+        expect(hierarchy.moveLabel(id: labelOrder[0], to: 99) && hierarchy.labels.map(\.id) == Array(labelOrder.dropFirst()) + [labelOrder[0]], "project move stops at the end")
+        expect(hierarchy.undo() && hierarchy.labels.map(\.id) == labelOrder, "project move can be undone")
+        expect(!hierarchy.moveLabel(id: UUID(), to: 0) && hierarchy.moveLabel(id: labelOrder[0], to: -1) && hierarchy.labels.map(\.id) == labelOrder, "unknown or unchanged project moves leave order alone")
         expect(hierarchy.addLabel(name: "  Research  ", color: .amber), "custom label added and trimmed")
         let researchID = hierarchy.labels.last!.id
         expect(hierarchy.labels.last?.name == "Research", "label name normalization persists")

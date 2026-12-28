@@ -88,6 +88,8 @@ The cross-app editor regression is opt-in. On an idle desktop, `BIST_RUN_NOTE_UI
 
 A project is a tag with more behind it. Projects sit in a rail on the left of every screen, and choosing one narrows Overview, Tasks, Sessions and Note to that part of your life. Each has a goal, milestones, its own note, a progress ring and a short brief on how it's going. Progress follows milestones when you set them, otherwise the share of tasks finished in the last 30 days.
 
+Drag a project up or down the rail to reorder it, or right-click it and choose Move up or Move down. The order syncs. An orange dot means an agent session in that project is waiting for your reply, and hovering says how many.
+
 New tasks and agent sessions file themselves. Names, aliases, folders and your past choices are matched on the Mac first. Anything unclear can go to Claude or ChatGPT through the command line apps you already signed in to, but only after you run **Learn my projects**. If you change or remove a project by hand, that choice stays.
 
 Settings has a switch for each source a brief may read. Gmail, Messages and each project's note start off. Task titles, short task notes, goals and folder names always go with a request, because filing can't work without them. Turning a source off also stops any request already using it. Memories kept only on claude.ai or chatgpt.com can't be read by other apps, so paste what matters into **About me**. [docs/PROJECTS.md](docs/PROJECTS.md) covers how this works and what limits it.

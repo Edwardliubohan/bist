@@ -68,6 +68,13 @@ struct SyncOrderTests {
         try tagsBridge.receive(tagPeerBridge.database.records())
         expect(tags.labels.map(\.id) == intendedTags && tagPeer.labels.map(\.id) == intendedTags, "tag append after gaps survives reload and sync")
 
+        precondition(tagPeer.moveLabel(id: intendedTags.last!, to: 0))
+        let reordered = tagPeer.labels.map(\.id)
+        expect(reordered == [intendedTags.last!] + intendedTags.dropLast(), "a project can be moved to the top")
+        try tagPeerBridge.reload()
+        try tagsBridge.receive(tagPeerBridge.database.records())
+        expect(tags.labels.map(\.id) == reordered && tagPeer.labels.map(\.id) == reordered, "project order survives reload and sync")
+
         let (samples, samplesBridge) = try make("samples")
         precondition(samples.loadSamples())
         precondition(samples.addTask(title: "Real1"))

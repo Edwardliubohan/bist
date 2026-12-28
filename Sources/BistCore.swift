@@ -795,6 +795,15 @@ final class AppStore: ObservableObject {
         return commit(label: "Project updated") { $0.labels[index] = updated }
     }
 
+    /// `index` is where the project ends up. Values past either end stop there.
+    @discardableResult
+    func moveLabel(id: UUID, to index: Int) -> Bool {
+        guard !blockedByUnreadableStore, let from = labels.firstIndex(where: { $0.id == id }) else { return false }
+        let target = min(labels.count - 1, max(0, index))
+        guard target != from else { return true }
+        return commit(label: "Project moved") { $0.labels.insert($0.labels.remove(at: from), at: target) }
+    }
+
     @discardableResult
     func deleteLabel(id: UUID) -> Bool {
         guard labels.contains(where: { $0.id == id }) else { return false }
