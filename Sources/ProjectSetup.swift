@@ -154,7 +154,7 @@ struct ConnectionSettings: View {
     @ObservedObject var projects: ProjectStore
     @State private var availability: [ContextSourceKind: ContextAvailability] = [:]
     @State private var about = ""
-    private static let sources: [ContextSourceKind] = [.sessions, .claudeMemory, .codexMemory, .claudeMem, .email, .messages]
+    private static let sources: [ContextSourceKind] = [.sessions, .claudeMemory, .codexMemory, .claudeMem, .email, .messages, .weChat]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -201,7 +201,7 @@ struct ConnectionSettings: View {
                   isOn: Binding(get: { projects.settings.sources.contains(source) && !blocked }, set: { on in
                       projects.updateSettings { if on { $0.sources.insert(source) } else { $0.sources.remove(source) } }
                   })).disabled(blocked)
-        if source == .messages, case .needsPermission = state, projects.settings.sources.contains(.messages) {
+        if case .needsPermission = state, projects.settings.sources.contains(source) {
             KitAction("Open Full Disk Access", symbol: "lock.open") {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") { NSWorkspace.shared.open(url) }
             }.padding(.bottom, 6)

@@ -92,7 +92,7 @@ Drag a project up or down the rail to reorder it, or right-click it and choose M
 
 New tasks and agent sessions file themselves. Names, aliases, folders and your past choices are matched on the Mac first. Anything unclear can go to Claude or ChatGPT through the command line apps you already signed in to, but only after you run **Learn my projects**. If you change or remove a project by hand, that choice stays.
 
-Settings has a switch for each source a brief may read. Gmail, Messages and each project's note start off. Task titles, short task notes, goals and folder names always go with a request, because filing can't work without them. Turning a source off also stops any request already using it. Memories kept only on claude.ai or chatgpt.com can't be read by other apps, so paste what matters into **About me**. [docs/PROJECTS.md](docs/PROJECTS.md) covers how this works and what limits it.
+Settings has a switch for each source a brief may read. Gmail, Messages, WeChat and each project's note start off. WeChat encrypts its history, so bist can only see WeChat messages macOS still shows in Notification Center. Task titles, short task notes, goals and folder names always go with a request, because filing can't work without them. Turning a source off also stops any request already using it. Memories kept only on claude.ai or chatgpt.com can't be read by other apps, so paste what matters into **About me**. [docs/PROJECTS.md](docs/PROJECTS.md) covers how this works and what limits it.
 
 ## Checklist
 

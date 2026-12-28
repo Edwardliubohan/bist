@@ -7,6 +7,7 @@ struct ProjectContextReader: Sendable {
     private let claude: URL
     private let codex: URL
     private let messages: URL
+    private let notifications: URL
     private let summaries: URL
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -16,6 +17,7 @@ struct ProjectContextReader: Sendable {
         claude = environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".claude")
         codex = environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
         messages = home.appendingPathComponent("Library/Messages/chat.db")
+        notifications = home.appendingPathComponent("Library/Group Containers/group.com.apple.usernoted/db2/db")
         summaries = home.appendingPathComponent(".claude-mem/claude-mem.db")
     }
 
@@ -24,6 +26,13 @@ struct ProjectContextReader: Sendable {
         switch kind {
         case .messages:
             return query(messages, "SELECT date FROM message LIMIT 0") { _ in } ? .ready("Last 30 days") : .needsPermission("Allow Full Disk Access for Messages")
+        case .weChat:
+            // WeChat encrypts its own history. macOS keeps the notifications it showed.
+            var seen = false
+            guard query(notifications, "\(Self.weChatRows) LIMIT 1", row: { _ in seen = true }) else {
+                return .needsPermission("Allow Full Disk Access for WeChat notifications")
+            }
+            return .ready(seen ? "Only messages still in Notification Center" : "No WeChat messages in Notification Center right now")
         case .claudeMem:
             return query(summaries, "SELECT project FROM session_summaries LIMIT 0") { _ in } ? .ready("Session summaries") : .unavailable("No session summaries")
         case .claudeMemory: paths = [claude.appendingPathComponent("projects")]
@@ -107,6 +116,16 @@ struct ProjectContextReader: Sendable {
                 add(.messages, "Messages", body, date)
             }
         }
+        if kinds.contains(.weChat) {
+            let cutoff = max(since ?? .distantPast, Date().addingTimeInterval(-30 * 86400))
+            query(notifications, "\(Self.weChatRows) ORDER BY r.rec_id DESC LIMIT 500") { statement in
+                guard let blob = sqlite3_column_blob(statement, 0),
+                      let note = Self.notification(Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 0)))) else { return }
+                let date = Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 1))
+                guard date >= cutoff, !Self.isCode(note.body) else { return }
+                add(.weChat, note.title.isEmpty ? "WeChat" : "WeChat, \(note.title)", note.body, date)
+            }
+        }
         return rows.sorted { left, right in
             if left.score != right.score { return left.score > right.score }
             return (left.excerpt.date ?? .distantPast) > (right.excerpt.date ?? .distantPast)
@@ -147,6 +166,18 @@ struct ProjectContextReader: Sendable {
 
     private static func string(_ statement: OpaquePointer, _ column: Int32) -> String {
         sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+    }
+
+    private static let weChatRows = """
+    SELECT r.data, r.delivered_date FROM record r JOIN app a ON a.app_id = r.app_id
+    WHERE lower(a.identifier) = 'com.tencent.xinwechat' AND length(r.data) < 262144
+    """
+    /// The chat it came from and the words macOS showed.
+    private static func notification(_ data: Data) -> (title: String, body: String)? {
+        guard let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let request = root["req"] as? [String: Any], let body = request["body"] as? String else { return nil }
+        let title = [request["titl"], request["subt"]].compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return (title, body)
     }
 
     private static func attributed(_ data: Data) -> String? {

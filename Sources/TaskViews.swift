@@ -617,8 +617,10 @@ private struct ChecklistRow: View, Equatable {
             BistButton(focusRadius: 4, action: open) {
                 Text(entry.task.title).font(BistType.body)
                     .foregroundColor(entry.task.completed ? muted : ink).strikethrough(entry.task.completed, color: muted.opacity(0.6))
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).frame(height: TaskRowReveal.height).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Details for \(entry.task.title), level \(entry.depth + 1)")
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, showsActions ? actionsWidth : 0)
+                    .frame(height: TaskRowReveal.height).contentShape(Rectangle())
+            }.buttonStyle(.plain).overlay(alignment: .trailing) { actions }.accessibilityLabel("Details for \(entry.task.title), level \(entry.depth + 1)")
             if let label = labels.first {
                 ProjectChip(label: label, symbol: symbol, extra: labels.count - 1, automatic: filingReason != nil)
                     .frame(maxWidth: 104, alignment: .trailing).fixedSize(horizontal: false, vertical: true).padding(.leading, 6)
@@ -631,7 +633,6 @@ private struct ChecklistRow: View, Equatable {
         }
         .padding(.trailing, 6)
         .frame(height: TaskRowReveal.height)
-        .overlay(alignment: .trailing) { actions }
         .background(ink.opacity(hovered ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { hovered = $0 }
         .animation(TaskListMotion.hierarchy(reduced: reducedMotion), value: entry.depth)
@@ -640,7 +641,13 @@ private struct ChecklistRow: View, Equatable {
 }
 
 extension ChecklistRow {
-    /// Floats over the row, so titles keep the full width until you reach for it.
+    private static let actionWidth: CGFloat = 25
+    private var showsActions: Bool { hovered || actionsFocused }
+    private var actionsWidth: CGFloat {
+        Self.actionWidth * CGFloat((entry.task.completed ? 0 : 1) + (toggleHorizon == nil ? 0 : 1) + (delete == nil ? 0 : 1)) + 2
+    }
+    /// Sits at the end of the title, which shortens to make room. The project
+    /// stays where it was, so nothing on the row gets covered.
     private var actions: some View {
         HStack(spacing: 0) {
             if !entry.task.completed { action("plus", help: "Add subtask", label: "Add subtask to \(entry.task.title)", perform: addSubtask) }
@@ -652,18 +659,14 @@ extension ChecklistRow {
                 action("trash", help: entry.hasChildren ? "Delete task and subtasks" : "Delete task", label: "Delete \(entry.task.title)", perform: delete)
             }
         }
-        .padding(.horizontal, 2).frame(height: 28)
-        .background(ivory, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ink.opacity(0.09), lineWidth: 0.75))
-        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+        .fixedSize()
         .focused($actionsFocused)
-        .opacity(hovered || actionsFocused ? 1 : 0).allowsHitTesting(hovered || actionsFocused)
-        .padding(.trailing, 4)
+        .opacity(showsActions ? 1 : 0).allowsHitTesting(showsActions)
         .animation(reducedMotion ? nil : .easeOut(duration: 0.12), value: hovered)
     }
     private func action(_ symbol: String, help: String, label: String, perform: @escaping () -> Void) -> some View {
         BistButton(focusRadius: 6, action: perform) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .medium)).frame(width: 27, height: 26).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: 11, weight: .medium)).frame(width: Self.actionWidth, height: 26).contentShape(Rectangle())
         }.buttonStyle(KitPress()).foregroundColor(muted).help(help).accessibilityLabel(label)
     }
 }
