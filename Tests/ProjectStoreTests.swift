@@ -17,6 +17,7 @@ struct ProjectStoreTests {
         var filing: (() async -> Void)?
         var history = MessageHistory()
         var parts: [String] = []
+        var collected = 0
         var observing: ((Int) throws -> Void)?
     }
     struct Offline: Error {}
@@ -50,6 +51,7 @@ struct ProjectStoreTests {
                 read: { kinds, _, _, _ in calls.read.append(kinds); await calls.reading?(); return [] },
                 availability: { _ in .ready("") },
                 isInstalled: { _ in calls.installed },
+                collectWeChat: { await MainActor.run { calls.collected += 1 } },
                 history: { _ in await MainActor.run { calls.history } },
                 observe: { _, part in
                     try await MainActor.run {
@@ -380,6 +382,22 @@ struct ProjectStoreTests {
         let filed = clock.measure { big.fileLocally() }
         print("4000 tasks, 400 sessions. Counting \(counted), filing \(filed)")
         expect(counted < .milliseconds(400), "Counting thousands of tasks stays quick")
+
+        // WeChat is followed only while its switch is on
+        let chatFolder = try folder("wechat")
+        let chatCalls = Calls()
+        let chat = ProjectStore(store: AppStore(directory: chatFolder), intelligence: pretend(chatCalls))
+        chat.weChatInterval = .milliseconds(20)
+        try await Task.sleep(for: .milliseconds(80))
+        expect(chatCalls.collected == 0, "Nothing is saved until it is switched on")
+        chat.updateSettings { $0.sources.insert(.weChat) }
+        for _ in 0..<100 where chatCalls.collected < 3 { try await Task.sleep(for: .milliseconds(20)) }
+        expect(chatCalls.collected >= 3, "New messages are saved as they come")
+        chat.updateSettings { $0.sources.remove(.weChat) }
+        try await Task.sleep(for: .milliseconds(60))
+        let stoppedAt = chatCalls.collected
+        try await Task.sleep(for: .milliseconds(120))
+        expect(chatCalls.collected == stoppedAt, "Switching off stops it")
 
         // Personality
         let meFolder = try folder("personality")

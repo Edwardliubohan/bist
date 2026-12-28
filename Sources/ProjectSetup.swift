@@ -154,7 +154,7 @@ struct ConnectionSettings: View {
     @ObservedObject var projects: ProjectStore
     @State private var availability: [ContextSourceKind: ContextAvailability] = [:]
     @State private var about = ""
-    private static let sources: [ContextSourceKind] = [.sessions, .claudeMemory, .codexMemory, .claudeMem, .email, .messages]
+    private static let sources: [ContextSourceKind] = [.sessions, .claudeMemory, .codexMemory, .claudeMem, .email, .messages, .weChat]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -202,7 +202,7 @@ struct ConnectionSettings: View {
                   isOn: Binding(get: { projects.settings.sources.contains(source) && !blocked }, set: { on in
                       projects.updateSettings { if on { $0.sources.insert(source) } else { $0.sources.remove(source) } }
                   })).disabled(blocked)
-        if source == .messages, case .needsPermission = state, projects.settings.sources.contains(.messages) {
+        if case .needsPermission = state, projects.settings.sources.contains(source) {
             KitAction("Open Full Disk Access", symbol: "lock.open") {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") { NSWorkspace.shared.open(url) }
             }.padding(.bottom, 6)
@@ -228,7 +228,7 @@ private struct PersonalitySection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Your personality").font(BistType.body)
-            Text("Reads every message you’ve sent in Messages and WeChat, up to about a million characters, and writes a portrait of you. Your words go to \(projects.settings.engine.title). What other people wrote stays here.")
+            Text("Reads every message you’ve sent in Messages and WeChat, up to about a million characters, and writes a portrait of you. Your words go to \(projects.settings.engine.title). What other people wrote isn’t part of it.")
                 .font(BistType.small).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
             source("Messages", detail: messagesDetail, ready: access?.messages == .ready)
             source("WeChat", detail: weChatDetail, ready: access?.weChat == .ready)

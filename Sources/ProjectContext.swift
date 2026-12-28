@@ -8,9 +8,11 @@ struct ProjectContextReader: Sendable {
     private let codex: URL
     private let messages: URL
     private let summaries: URL
+    private let weChat: WeChatLog?
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-         environment: [String: String] = ProcessInfo.processInfo.environment) {
+         environment: [String: String] = ProcessInfo.processInfo.environment, weChat: WeChatLog? = nil) {
+        self.weChat = weChat
         self.home = home
         self.environment = environment
         claude = environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".claude")
@@ -24,6 +26,9 @@ struct ProjectContextReader: Sendable {
         switch kind {
         case .messages:
             return Self.query(messages, "SELECT date FROM message LIMIT 0") { _ in } ? .ready("Last 30 days") : .needsPermission("Allow Full Disk Access for Messages")
+        case .weChat:
+            guard case .ready(let saved)? = weChat?.access else { return .needsPermission("Allow Full Disk Access for WeChat notifications") }
+            return .ready(saved == 0 ? "Saves new messages as their notifications arrive" : "\(saved.formatted()) saved from notifications, last 90 days")
         case .claudeMem:
             return Self.query(summaries, "SELECT project FROM session_summaries LIMIT 0") { _ in } ? .ready("Session summaries") : .unavailable("No session summaries")
         case .claudeMemory: paths = [claude.appendingPathComponent("projects")]
@@ -106,6 +111,10 @@ struct ProjectContextReader: Sendable {
                 guard !Self.isCode(body) else { return }
                 add(.messages, "Messages", body, date)
             }
+        }
+        if kinds.contains(.weChat), let weChat {
+            weChat.collect()
+            for entry in weChat.entries.suffix(1000) { add(.weChat, entry.chat.isEmpty ? "WeChat" : "WeChat, \(entry.chat)", entry.text, entry.date) }
         }
         return rows.sorted { left, right in
             if left.score != right.score { return left.score > right.score }

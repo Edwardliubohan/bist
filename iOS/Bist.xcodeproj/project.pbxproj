@@ -733,6 +733,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "8E3275ED9598FDBBB245A235";
 		};
+		"97E8E18EFFE4D719B1A11223" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "../Sources/WeChatLog.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"7AB42EBF59EFCE719AB7568C" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "97E8E18EFFE4D719B1A11223";
+		};
 		"17755525F6BD2996236D6B54" = {
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = "2147483647";
@@ -783,6 +793,7 @@
 				"21132088E859310F725587F5",
 				"00B8501C8CF9532128D8E607",
 				"655D4F0F26DC86F221EE94F0",
+				"7AB42EBF59EFCE719AB7568C",
 			);
 			"runOnlyForDeploymentPostprocessing" = "0";
 		};
@@ -1217,6 +1228,7 @@
 				"F34F95DBC8A121D74D19CF81",
 				"1D2AC524F00CC94D08364EAC",
 				"8E3275ED9598FDBBB245A235",
+				"97E8E18EFFE4D719B1A11223",
 				"28B4A4E34C6A87953D041C96",
 				"657B9AF30300F4555172F1BA",
 				"B6581BE64C3E64119664664C",

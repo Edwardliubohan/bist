@@ -10,15 +10,18 @@ struct ProjectIntelligence {
     var read: (Set<ContextSourceKind>, ProjectDescriptor?, Date?, Int) async -> [ContextExcerpt]
     var availability: (ContextSourceKind) async -> ContextAvailability
     var isInstalled: (ProjectEngineKind) -> Bool
+    /// Saves WeChat notifications not seen before.
+    var collectWeChat: () async -> Void = {}
     /// The person's own messages. True reads the words, false only checks access.
     var history: (Bool) async -> MessageHistory = { _ in MessageHistory() }
     var observe: (ProjectEngineKind, String) async throws -> [String] = { _, _ in [] }
     /// The current portrait, empty for a first one, then what was noticed.
     var portrait: (ProjectEngineKind, String, [String]) async throws -> String = { _, _, _ in "" }
 
-    static func live(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+    static func live(directory: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
                      environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
-        Self(
+        let weChat = WeChatLog(directory: directory, home: home)
+        return Self(
             file: { try await ProjectEngine(kind: $0).file($1, projects: $2) },
             discover: { try await ProjectEngine(kind: $0).discover(existing: $1, context: $2, openTasks: $3) },
             brief: { kind, project, note, open, done, context, email in
@@ -27,15 +30,16 @@ struct ProjectIntelligence {
             },
             read: { kinds, focus, since, limit in
                 await Task.detached(priority: .utility) {
-                    ProjectContextReader(home: home, environment: environment).read(kinds, focus: focus, since: since, limit: limit)
+                    ProjectContextReader(home: home, environment: environment, weChat: weChat).read(kinds, focus: focus, since: since, limit: limit)
                 }.value
             },
             availability: { kind in
                 await Task.detached(priority: .utility) {
-                    ProjectContextReader(home: home, environment: environment).availability(kind)
+                    ProjectContextReader(home: home, environment: environment, weChat: weChat).availability(kind)
                 }.value
             },
             isInstalled: { ProjectEngine.executable($0) != nil },
+            collectWeChat: { await Task.detached(priority: .utility) { _ = weChat.collect() }.value },
             history: { texts in
                 await Task.detached(priority: .utility) { MessageHistoryReader(home: home).read(texts: texts) }.value
             },
@@ -152,6 +156,9 @@ final class ProjectStore: ObservableObject {
     private var portraitTask: Task<Void, Never>?
     private var portraitRetryAfter = Date.distantPast
     private var updatingPortrait = false
+    private var weChatTask: Task<Void, Never>?
+    /// Notifications can be cleared within seconds, so this looks often.
+    var weChatInterval: Duration = .seconds(10)
     private var briefQueue: Task<Void, Never>?
     private var described: [ProjectDescriptor] = []
     private var sessionCache: [String: (key: String, result: UUID?)] = [:]
@@ -162,12 +169,13 @@ final class ProjectStore: ObservableObject {
     private var briefRetryAfter: [UUID: Date] = [:]
     private var queueRetryAfter = Date.distantPast
 
-    init(store: AppStore, directory: URL? = nil, intelligence: ProjectIntelligence = .live()) {
+    init(store: AppStore, directory: URL? = nil, intelligence: ProjectIntelligence? = nil) {
         self.store = store
-        self.intelligence = intelligence
+        self.intelligence = intelligence ?? .live(directory: directory ?? store.directory)
         url = (directory ?? store.directory).appendingPathComponent("projects.json")
         load()
         reconcile()
+        followWeChat()
         Publishers.CombineLatest(store.$tasks, store.$labels).dropFirst()
             // One edit often publishes several times. Count once, after the last.
             .debounce(for: .zero, scheduler: DispatchQueue.main)
@@ -266,6 +274,7 @@ final class ProjectStore: ObservableObject {
         if !value.autoBrief { cancelAutomaticBriefs() }
         if revoked { briefRetryAfter = [:]; queueRetryAfter = .distantPast; engineRetryAfter = .distantPast }
         save(after: 0.4)
+        followWeChat()
         if resumed || revoked { scheduleFiling() }
     }
 
@@ -619,8 +628,26 @@ final class ProjectStore: ObservableObject {
     func shutdown() {
         flush()
         localTask?.cancel()
+        weChatTask?.cancel()
         cancelEngineWork()
         ProjectEngine.stopAll()
+    }
+
+    /// Runs only while the WeChat switch is on, even with the panel closed.
+    private func followWeChat() {
+        guard settings.sources.contains(.weChat) else {
+            weChatTask?.cancel()
+            weChatTask = nil
+            return
+        }
+        guard weChatTask == nil else { return }
+        let collect = intelligence.collectWeChat, interval = weChatInterval
+        weChatTask = Task {
+            while !Task.isCancelled {
+                await collect()
+                do { try await Task.sleep(for: interval, tolerance: interval / 5) } catch { return }
+            }
+        }
     }
 
     private func context(focus: ProjectDescriptor?, days: Double, limit: Int) async -> [ContextExcerpt] {
