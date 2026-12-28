@@ -198,6 +198,7 @@ struct ChecklistPane: View {
                 _ = store.setUserCompletion(id: entry.id, completed: !entry.task.completed)
             }
             Button("Add subtask") { beginInlineSubtask(under: entry.id) }
+            if let projects { DayMenu(task: entry.task, projects: projects) }
             Button("Move to…") { movingTask = entry.task }
             if entry.task.parentID != nil {
                 Button("Move out one level") {
@@ -218,7 +219,7 @@ struct ChecklistPane: View {
                 Button("Delete task and subtasks", role: .destructive) { _ = store.deleteTask(id: entry.id, includingSubtasks: true) }
             }
             Menu("Project") {
-                ForEach(store.labels) { label in
+                ForEach(projects?.projects ?? store.labels) { label in
                     Toggle(label.name, isOn: Binding(get: { entry.task.labelIDs.contains(label.id) }, set: { selected in
                         var ids = entry.task.labelIDs
                         if selected { ids.append(label.id) } else { ids.removeAll { $0 == label.id } }

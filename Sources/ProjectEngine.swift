@@ -80,6 +80,22 @@ struct ProjectEngine: Sendable {
         }
     }
 
+    /// Focused minutes per task, five minutes to two working days.
+    func estimate(_ items: [FilingItem]) async throws -> [String: Int] {
+        guard !items.isEmpty else { return [:] }
+        let batch = items.prefix(40).map { FilingItem(id: $0.id, title: clean($0.title, 300), detail: clean($0.detail, 500)) }
+        struct Estimates: Decodable {
+            struct Row: Decodable { let itemID: String; let minutes: Double }
+            let results: [Row]
+        }
+        let schema = Schema.object(["results": .array(.object(["itemID": .text, "minutes": .number]))])
+        let response: Estimates = try await request("For each task return its exact itemID and the focused minutes one person would probably need to finish it. Whole projects take longer than errands. Guess sensibly when the title is vague.",
+            data: ["items": try encode(Array(batch))], schema: schema, fast: true)
+        let ids = Set(batch.map(\.id))
+        return Dictionary(response.results.filter { ids.contains($0.itemID) && $0.minutes.isFinite && $0.minutes > 0 }
+            .map { ($0.itemID, Int(min(960, max(5, $0.minutes)))) }, uniquingKeysWith: { first, _ in first })
+    }
+
     func discover(existing: [ProjectDescriptor], context: [ContextExcerpt], openTasks: [String]) async throws -> [ProjectProposal] {
         let schema = Schema.object(["proposals": .array(.object([
             "existingID": .nullable, "name": .text, "symbol": .choice(Self.symbols), "goal": .text,

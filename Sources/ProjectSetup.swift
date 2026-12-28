@@ -95,6 +95,9 @@ struct ProjectForm: View {
                                 KitAction("Keep") { confirmingDelete = false }
                                 KitAction("Delete project", symbol: "trash") { if store.deleteLabel(id: editing) { close() } }
                             } else {
+                                KitAction("Archive project", symbol: "archivebox") { projects.setArchived(editing, true); close() }
+                                    .help("Hides it and its tasks. Restore it from Settings.")
+                                Spacer()
                                 BistButton("Delete project") { confirmingDelete = true }
                                     .buttonStyle(.plain).font(BistType.label).foregroundColor(danger).frame(height: 30)
                             }

@@ -112,6 +112,20 @@ struct T3SessionTests {
         let unknown = T3SessionScan.read(home: home.appendingPathComponent("other"), environment: [:])
         expect(!unknown.connected && unknown.error != nil, "Schema drift is visible instead of silently showing false state")
         expect(SessionDigest.suggestions("- Tests passed\n\nWhich should I use?").isEmpty, "Progress bullets are not suggested approvals")
+        let report = "The page is live on the preview.\n\n**Still open**\n- **Cookie banner.** I left it out because nothing tracks visitors. Do we want one later?\n- **Copy.** The refund answer is unchanged."
+        expect(SessionDigest.question(report) == nil, "A question wondered aloud inside a report is not an ask")
+        expect(SessionDigest.summary(report).contains("Cookie banner"), "A report is never cut at a question it only mentions")
+        expect(SessionDigest.question("Built it.\n\n1. Tests pass.\n2. Shall I commit and open its PR on top of #5?\n\nNothing is pushed yet.") != nil, "A closing question with one line after it still counts")
+        expect(SessionDigest.question("Here is the review.\n\n**What do you want to change first?**") != nil, "Emphasis does not hide a question")
+        expect(SessionDigest.question("Open questions\n- Keep the old URL?\n- Ship tonight?") != nil, "A list of plain questions is an ask")
+        expect(SessionDigest.question("Want me to send it?\n\nHere is the draft.\n\nHi Sam, thanks for the time today.") == nil, "A question the message moved past is not waiting")
+        expect(SessionDigest.question("> Should we trade this?\n\nI tested it.") == nil && SessionDigest.question("```\nready?\n```\nDone.") == nil && SessionDigest.question("## What changed?\nTwo files.") == nil, "Quotes, code and headings are not asks")
+        var settledAsk = LocalAgentSession(provider: .codex, sessionID: UUID(), directory: "/tmp", modifiedAt: Date(), preview: "Ship it?")
+        expect(settledAsk.awaitingReply, "An open thread that ends in a question needs you")
+        settledAsk.activeThread = false
+        expect(!settledAsk.awaitingReply, "A settled thread does not")
+        settledAsk.needsInput = true
+        expect(settledAsk.awaitingReply, "Unless it has a request pending")
         expect(SessionDigest.suggestions("Done.").isEmpty, "No invented consent suggestion")
         expect(SessionDigest.suggestions(target.preview) == ["Compact rows", "Roomier rows"], "Suggested replies come from explicit source choices")
         let frame = SessionHoverAnchor.frame(anchor: CGRect(x: 1000,y: 500,width: 300,height: 49), parent: CGRect(x: 980,y: 200,width: 360,height: 560), screen: CGRect(x: 0,y: 0,width: 1440,height: 900))

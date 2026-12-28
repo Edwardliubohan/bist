@@ -37,7 +37,7 @@ struct ProjectRail: View {
             }
             ScrollView {
                 VStack(spacing: Self.spacing) {
-                    ForEach(store.labels) { label in
+                    ForEach(projects.projects) { label in
                         let stats = projects.stats[label.id] ?? ProjectStats()
                         row(id: label.id, name: label.name, count: stats.open, waiting: stats.waiting) {
                             ProjectGlyph(symbol: projects.symbol(label), tint: label.color.tint, size: 24, progress: stats.progress)
@@ -48,12 +48,14 @@ struct ProjectRail: View {
                         .zIndex(lifted?.id == label.id ? 1 : 0)
                         .highPriorityGesture(reorder(label.id))
                         .contextMenu {
-                            Button("Move up") { move(label.id, by: -1) }.disabled(label.id == store.labels.first?.id)
-                            Button("Move down") { move(label.id, by: 1) }.disabled(label.id == store.labels.last?.id)
+                            Button("Move up") { move(label.id, by: -1) }.disabled(label.id == projects.projects.first?.id)
+                            Button("Move down") { move(label.id, by: 1) }.disabled(label.id == projects.projects.last?.id)
                             Divider()
                             Button("Edit project…") { state.projectForm = .edit(label.id) }
                             Button("Refresh brief") { Task { await projects.refreshBrief(label.id) } }
                                 .disabled(!projects.settings.onboarded)
+                            Divider()
+                            Button("Archive project") { withAnimation(BistMotion.slide(reduced)) { projects.setArchived(label.id, true) } }
                         }
                         .accessibilityAction(named: "Move up") { move(label.id, by: -1) }
                         .accessibilityAction(named: "Move down") { move(label.id, by: 1) }
@@ -85,15 +87,15 @@ struct ProjectRail: View {
 
     /// Where the carried project would land if it were let go now.
     private var landing: Int? {
-        guard let lifted, let from = store.labels.firstIndex(where: { $0.id == lifted.id }) else { return nil }
-        return min(store.labels.count - 1, max(0, from + Int((lifted.offset / Self.step).rounded())))
+        guard let lifted, let from = projects.projects.firstIndex(where: { $0.id == lifted.id }) else { return nil }
+        return min(projects.projects.count - 1, max(0, from + Int((lifted.offset / Self.step).rounded())))
     }
     /// The carried row follows the pointer and the ones it passes step aside.
     private func shift(_ id: UUID) -> CGFloat {
-        guard let lifted, let landing, let from = store.labels.firstIndex(where: { $0.id == lifted.id }),
-              let index = store.labels.firstIndex(where: { $0.id == id }) else { return 0 }
+        guard let lifted, let landing, let from = projects.projects.firstIndex(where: { $0.id == lifted.id }),
+              let index = projects.projects.firstIndex(where: { $0.id == id }) else { return 0 }
         if index == from {
-            return min(CGFloat(store.labels.count - 1 - from) * Self.step, max(-CGFloat(from) * Self.step, lifted.offset))
+            return min(CGFloat(projects.projects.count - 1 - from) * Self.step, max(-CGFloat(from) * Self.step, lifted.offset))
         }
         if index > from && index <= landing { return -Self.step }
         if index < from && index >= landing { return Self.step }
@@ -107,14 +109,20 @@ struct ProjectRail: View {
                 lifted = Lift(id: id, offset: value.translation.height)
                 let target = landing
                 withAnimation(BistMotion.slide(reduced)) {
-                    if let target { store.moveLabel(id: id, to: target) }
+                    if let target { move(id, toActive: target) }
                     lifted = nil
                 }
             }
     }
+    /// Archived projects keep their hidden places in the full order.
+    private func move(_ id: UUID, toActive target: Int) {
+        let shown = projects.projects
+        guard shown.indices.contains(target), let index = store.labels.firstIndex(where: { $0.id == shown[target].id }) else { return }
+        _ = store.moveLabel(id: id, to: index)
+    }
     private func move(_ id: UUID, by step: Int) {
-        guard let index = store.labels.firstIndex(where: { $0.id == id }) else { return }
-        withAnimation(BistMotion.slide(reduced)) { _ = store.moveLabel(id: id, to: index + step) }
+        guard let index = projects.projects.firstIndex(where: { $0.id == id }) else { return }
+        withAnimation(BistMotion.slide(reduced)) { move(id, toActive: index + step) }
     }
 
     private var newProject: some View {

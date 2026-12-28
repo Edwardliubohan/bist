@@ -26,7 +26,10 @@ struct LocalAgentSession: Identifiable, Equatable {
         return "\(provider.rawValue):\(sessionID.uuidString)"
     }
     var title: String { name ?? (directory == "/" ? "Root folder" : URL(fileURLWithPath: directory).lastPathComponent) }
-    var awaitingReply: Bool { needsInput || SessionDigest.question(preview) != nil }
+    /// You said this one needs nothing from you. A newer message asks again.
+    var handled = false
+    /// A pending request always needs you. A closing question does until the thread is settled or handled.
+    var awaitingReply: Bool { needsInput || (activeThread && !handled && SessionDigest.question(preview) != nil) }
     var shortID: String { "\(sessionID.uuidString.prefix(8).lowercased())…\(sessionID.uuidString.suffix(4).lowercased())" }
 }
 

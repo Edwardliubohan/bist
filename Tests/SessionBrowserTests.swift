@@ -49,6 +49,9 @@ struct SessionBrowserTests {
         expect(browser.expandedWorkspaces.contains(sessions[0].directory), "Collection switching preserves disclosure state")
         expect(store.addSession(provider: .codex, title: "bist design review", url: "https://example.com/review"), "Saved link fixture added")
         expect(store.addSession(provider: .claudeCode, title: "A saved conversation with a long descriptive title that wraps onto two lines", url: "https://example.com/conversation"), "Long saved link fixture added")
+        browser.selectedID = "open"; browser.showInbox()
+        expect(browser.collection == .recent && browser.selectedID == nil, "The waiting row always lands on the inbox list")
+        browser.collection = .saved
         browser.query = "REVIEW"
         expect(browser.savedLinks(store.sessions).count == 1, "Saved links search both titles and URLs")
         browser.query = "example.com"; browser.provider = .claudeCode
