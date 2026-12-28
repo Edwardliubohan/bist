@@ -39,6 +39,8 @@ final class SessionBrowserState: ObservableObject {
         do { return try JSONDecoder().decode([String: Date].self, from: Data(contentsOf: file)) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [:] }
     }
+    /// Back to the questions waiting for you, whatever was open before.
+    func showInbox() { collection = .recent; selectedID = nil }
     func isRead(_ session: LocalAgentSession) -> Bool { (readDates[session.id] ?? .distantPast) >= session.modifiedAt }
     @discardableResult func read(_ session: LocalAgentSession) -> Bool { read([session]) }
     /// One locked write for any number of updates, so Mark all read cannot hide a partial failure.

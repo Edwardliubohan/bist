@@ -899,6 +899,10 @@ struct BistView: View {
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
             }
         }
+        // An open panel needs a new big thing at midnight too.
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            projects.refreshDay()
+        }
         .onReceive(localSessions.$scan) { _ in
             DispatchQueue.main.async { projects.updateSessions(sessionBrowser.applyHandled(localSessions.inboxSessions)) }
         }
@@ -1074,7 +1078,9 @@ struct BistView: View {
                 state.selectTab(1)
                 DispatchQueue.main.async { sessionBrowser.selectedID = session.id }
             },
-            openTab: { state.selectTab($0) }, selectProject: { state.selectProject($0, from: $1) },
+            openTab: { state.selectTab($0) },
+            openInbox: { sessionBrowser.showInbox(); state.selectTab(1) },
+            selectProject: { state.selectProject($0, from: $1) },
             newProject: { state.projectForm = .new }, editProject: { state.projectForm = .edit($0) },
             learn: { state.showLearn = true }, addTask: { state.selectTab(0); state.focusAddToken += 1 },
             refreshSessions: { await localSessions.refresh(forceHistory: true) })

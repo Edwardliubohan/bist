@@ -684,6 +684,8 @@ final class ProjectStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if !Task.isCancelled { await self?.estimateTasks() }
             self?.estimateTask = nil
+            // A long list goes out in batches, so ask again if any are left.
+            if !Task.isCancelled { self?.refreshDay() }
         }
     }
 

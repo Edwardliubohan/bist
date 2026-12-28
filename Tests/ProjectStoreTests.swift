@@ -520,6 +520,14 @@ struct ProjectStoreTests {
         days.flush()
         let nextDay = ProjectStore(store: AppStore(directory: dayFolder), intelligence: pretend(Calls()))
         expect(nextDay.plan.estimates[paper.uuidString]?.minutes == 600 && nextDay.due(task(dayStore, "Email Sam")) != nil, "Due dates and estimates survive a restart")
+        let batchFolder = try folder("batches"), batchCalls = Calls(), batchStore = AppStore(directory: batchFolder)
+        batchStore.tasks.map(\.id).forEach { _ = batchStore.deleteTask(id: $0, includingSubtasks: true) }
+        let batch = ProjectStore(store: batchStore, intelligence: pretend(batchCalls))
+        for number in 1...45 { batchStore.addTask(title: "Item \(number)"); batchCalls.minutes["Item \(number)"] = number }
+        batch.accept([])
+        batch.refreshDay()
+        for _ in 0..<1600 where batch.today().big?.title != "Item 45" || batchCalls.estimated.count < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        expect(batchCalls.estimated.map(\.count) == [40, 5] && batch.today().big?.title == "Item 45", "A long list is estimated in batches before the day settles")
         let kept = nextDay.settings.sources
         nextDay.updateSettings { $0.sources = kept.subtracting([.tasks]) }
         let silent = Calls()

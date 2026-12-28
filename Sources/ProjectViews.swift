@@ -8,6 +8,7 @@ struct ProjectActions {
     var openTask: (UUID) -> Void = { _ in }
     var openSession: (LocalAgentSession) -> Void = { _ in }
     var openTab: (Int) -> Void = { _ in }
+    var openInbox: () -> Void = {}
     var selectProject: (UUID?, PageStage.Spot?) -> Void = { _, _ in }
     var newProject: () -> Void = {}
     var editProject: (UUID) -> Void = { _ in }
@@ -42,7 +43,7 @@ struct PortfolioPage: View {
                     Text("Today").font(BistType.hero)
                     Text(summary).font(BistType.body).foregroundColor(muted).contentTransition(.numericText())
                 }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-                if projects.overall.waiting > 0 { WaitingRow(count: projects.overall.waiting) { actions.openTab(1) } }
+                if projects.overall.waiting > 0 { WaitingRow(count: projects.overall.waiting, open: actions.openInbox) }
                 TodaySections(store: store, projects: projects, actions: actions)
                 if !projects.settings.onboarded { LearnInvitation(projects: projects, learn: actions.learn) }
                 let shown = projects.projects
