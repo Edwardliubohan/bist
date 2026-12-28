@@ -967,7 +967,9 @@ struct BistView: View {
             } else if state.showAgentResults {
                 AgentResultsView(store: store, directory: directory) { state.showAgentResults = false }.transition(.opacity)
             } else if state.showSessionForm {
-                SessionForm(store: store, close: { state.showSessionForm = false }, saved: {
+                SessionForm(store: store, close: { state.showSessionForm = false }, saved: { link in
+                    // Added from a project's page, so it belongs there.
+                    if let link, let project = scope?.id { projects.setLink(link, project: project) }
                     sessionBrowser.collection = .saved; sessionBrowser.query = ""; sessionBrowser.provider = nil
                     state.showSessionForm = false
                 }).transition(.opacity)
@@ -1099,7 +1101,7 @@ func safeURL(_ string: String) -> URL? {
 struct SessionForm: View {
     @ObservedObject var store: AppStore
     let close: () -> Void
-    let saved: () -> Void
+    let saved: (UUID?) -> Void
     @State private var provider: SessionProvider = .codex
     @State private var title = ""
     @State private var url = ""
@@ -1128,7 +1130,7 @@ struct SessionForm: View {
     private func save() {
         error = false
         guard safeURL(url) != nil, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { error = true; return }
-        if store.addSession(provider: provider, title: title, url: url) { saved() }
+        if store.addSession(provider: provider, title: title, url: url) { saved(store.sessions.last?.id) }
     }
     private func linkField(_ label: String, text: Binding<String>, hint: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {

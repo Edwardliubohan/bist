@@ -197,6 +197,8 @@ final class ProjectStore: ObservableObject {
         if let filing = filings[session.id], filing.manual || filing.projectID != nil {
             return label(filing.projectID)?.id
         }
+        // With automatic filing off, only choices already on record count.
+        guard settings.autoFile else { return nil }
         let key = "\(session.title)|\(session.directory)"
         if let cached = sessionCache[session.id], cached.key == key { return cached.result }
         let match = ProjectMatcher.match(Self.item(session), projects: described)
@@ -230,12 +232,14 @@ final class ProjectStore: ObservableObject {
         // Anything already on its way was allowed under the old choices.
         let revoked = value.engine != settings.engine || !settings.sources.isSubset(of: value.sources)
             || (settings.shareNotes && !value.shareNotes)
+        let autoFileChanged = value.autoFile != settings.autoFile
         settings = value
         if revoked {
             if learning { learnError = "You changed what can be read, so learning stopped. Start it again when you’re ready." }
             cancelEngineWork()
         }
         if !value.autoFile { localTask?.cancel(); engineTask?.cancel() }
+        if autoFileChanged { recompute() }
         if !value.autoBrief { cancelAutomaticBriefs() }
         if revoked { briefRetryAfter = [:]; queueRetryAfter = .distantPast; engineRetryAfter = .distantPast }
         save(after: 0.4)
@@ -419,6 +423,26 @@ final class ProjectStore: ObservableObject {
         }
     }
 
+    /// Who sits under whom, safe against a loop in damaged data.
+    private struct TaskTree {
+        private let parents: [UUID: UUID]
+        init(_ tasks: [TaskItem]) {
+            parents = Dictionary(tasks.compactMap { task in task.parentID.map { (task.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        }
+        private func ancestors(of id: UUID) -> [UUID] {
+            var result: [UUID] = [], current = parents[id], seen = Set<UUID>()
+            while let id = current, seen.insert(id).inserted { result.append(id); current = parents[id] }
+            return result
+        }
+        func parentsFirst(_ tasks: [TaskItem]) -> [TaskItem] {
+            tasks.enumerated().map { ($0.element, ancestors(of: $0.element.id).count, $0.offset) }
+                .sorted { ($0.1, $0.2) < ($1.1, $1.2) }.map(\.0)
+        }
+        func hasAncestor(of id: UUID, in decisions: [UUID: UUID]) -> Bool {
+            ancestors(of: id).contains { decisions[$0] != nil }
+        }
+    }
+
     private func scheduleFiling() {
         guard settings.autoFile, !store.labels.isEmpty, !unreadable else { return }
         localTask?.cancel()
@@ -436,21 +460,10 @@ final class ProjectStore: ObservableObject {
         let described = descriptors
         var decisions: [UUID: UUID] = [:]
         var records: [String: ProjectFiling] = [:]
+        let tree = TaskTree(store.tasks)
         // Parents first, so their subtasks inherit instead of being tagged too.
-        let byID = Dictionary(store.tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func depth(_ task: TaskItem) -> Int {
-            var count = 0, current = task.parentID, seen = Set<UUID>()
-            while let id = current, seen.insert(id).inserted { count += 1; current = byID[id]?.parentID }
-            return count
-        }
-        for task in unfiledTasks.map({ ($0, depth($0)) }).sorted(by: { $0.1 < $1.1 }).map(\.0) {
-            var ancestor = task.parentID
-            var covered = false, seen = Set<UUID>()
-            while let id = ancestor, seen.insert(id).inserted {
-                if decisions[id] != nil { covered = true; break }
-                ancestor = byID[id]?.parentID
-            }
-            guard !covered, let match = ProjectMatcher.match(Self.item(task), projects: described),
+        for task in tree.parentsFirst(unfiledTasks) {
+            guard !tree.hasAncestor(of: task.id, in: decisions), let match = ProjectMatcher.match(Self.item(task), projects: described),
                   let projectID = match.projectID, match.confidence >= Self.confidenceFloor else { continue }
             decisions[task.id] = projectID
             records[task.id.uuidString] = ProjectFiling(projectID: projectID, manual: false, reason: match.reason, confidence: match.confidence)
@@ -495,7 +508,8 @@ final class ProjectStore: ObservableObject {
         guard settings.onboarded, settings.autoFile, intelligence.isInstalled(settings.engine) else { return }
         let names = projectSignature
         func undecided(_ item: FilingItem) -> Bool { filings[item.id]?.signature != "\(item.title)#\(names)" }
-        var items = unfiledTasks.map(Self.item).filter(undecided)
+        // Parents first, so a long list never asks about a subtask a batch early.
+        var items = TaskTree(store.tasks).parentsFirst(unfiledTasks).map(Self.item).filter(undecided)
         if settings.sources.contains(.sessions) {
             items += sessions.filter {
                 now.timeIntervalSince($0.modifiedAt) < 14 * 86_400 && sessionProjects[$0.id] == nil && filings[$0.id]?.manual != true
@@ -542,6 +556,9 @@ final class ProjectStore: ObservableObject {
                 filings[item.id] = filing
             }
         }
+        // A subtask inherits from a parent filed in the same answer.
+        let tree = TaskTree(store.tasks)
+        decisions = decisions.filter { !tree.hasAncestor(of: $0.key, in: decisions) }
         if !apply(decisions, records: records) {
             // Asking again would cost the same and fail the same way.
             engineRetryAfter = now.addingTimeInterval(600)

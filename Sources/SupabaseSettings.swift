@@ -53,7 +53,7 @@ struct SupabaseConnectionFields: View {
                     .foregroundStyle(connectionSecondary).fixedSize(horizontal: false, vertical: true)
             }
             if let error = account.error {
-                Text(error).foregroundStyle(danger).fixedSize(horizontal: false, vertical: true)
+                Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled).accessibilityIdentifier("supabase.account.error")
             }
             if account.configuration == nil { projectFields }

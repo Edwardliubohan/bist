@@ -251,6 +251,43 @@ struct ProjectStoreTests {
         projects.setLink(link, project: life)
         expect(projects.project(ofLink: link) == life, "A saved link can be filed by hand")
 
+        // Automatic filing off covers sessions too
+        let byFolder = LocalAgentSession(provider: .codex, sessionID: UUID(), directory: "/tmp/ratchet/web", modifiedAt: now)
+        projects.updateSessions([byFolder, waiting])
+        expect(projects.sessions(in: ratchet).map(\.id) == [byFolder.id], "A folder match files a session while filing is on")
+        projects.updateSettings { $0.autoFile = false }
+        expect(projects.project(of: byFolder) == nil && projects.sessions(in: ratchet).isEmpty, "Turning filing off stops folder matches at once")
+        expect(projects.project(of: waiting) == life && projects.sessions(in: life).map(\.id) == [waiting.id], "Your own session choices stay when filing is off")
+        projects.updateSettings { $0.autoFile = true }
+        expect(projects.sessions(in: ratchet).map(\.id) == [byFolder.id], "Turning filing on brings them back")
+
+        // One engine answer for a whole family tags only the top
+        let family = Calls()
+        let familyStore = AppStore(directory: try folder("family"))
+        let familyProjects = ProjectStore(store: familyStore, intelligence: pretend(family))
+        let zed = familyProjects.create(name: "Zed", color: .blue, symbol: "star")!
+        let other = familyProjects.create(name: "Qux", color: .rose, symbol: "star")!
+        familyStore.addTask(title: "Top errand")
+        let top = task(familyStore, "Top errand").id
+        familyStore.addTask(title: "Middle errand", parentID: top)
+        familyStore.addTask(title: "Deep errand", parentID: task(familyStore, "Middle errand").id)
+        for index in 0..<45 { familyStore.addTask(title: "Loose errand \(index)") }
+        familyProjects.accept([])
+        familyProjects.reconcile()
+        family.answer = { items, _ in items.map { FilingResult(itemID: $0.id, projectID: $0.title == "Deep errand" ? other : zed, confidence: 1, reason: "") } }
+        await familyProjects.fileWithEngine()
+        await familyProjects.fileWithEngine()
+        expect(task(familyStore, "Top errand").labelIDs == [zed], "The engine files the parent")
+        expect(["Middle errand", "Deep errand"].allSatisfy { task(familyStore, $0).labelIDs.isEmpty }, "Its subtasks inherit instead of being tagged")
+        expect(familyProjects.contains(task(familyStore, "Deep errand"), in: zed), "Even a deep subtask follows the parent")
+        familyStore.addTask(title: "Second parent")
+        familyStore.addTask(title: "Second child", parentID: task(familyStore, "Second parent").id)
+        familyProjects.reconcile()
+        await familyProjects.fileWithEngine()
+        expect(family.filed.last?.map(\.title) == ["Second parent", "Second child"], "Both are asked about together")
+        expect(task(familyStore, "Second parent").labelIDs == [zed] && task(familyStore, "Second child").labelIDs.isEmpty,
+               "A parent and subtask answered together tag only the parent")
+
         // Saving
         projects.update(life, debounce: true) { $0.note = "Lease ends in May" }
         projects.flush()
