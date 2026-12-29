@@ -43,6 +43,7 @@ struct BistSettingsView: View {
                             shortcut("Previous, next project", "⌃⌘↑  ⌃⌘↓")
                             shortcut("Move through sessions", "↑  ↓")
                             shortcut("Open session, mark read", "Return  E")
+                            shortcut("Snooze until morning, or wake", "S")
                             shortcut("Previous, next session", "⌥⌘↑  ⌥⌘↓")
                             shortcut("Settings", "⌘,")
                             shortcut("Undo task change", "⌘Z")

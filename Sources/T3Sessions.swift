@@ -46,7 +46,7 @@ struct T3SessionScan {
                  ORDER BY m.created_at DESC,m.message_id DESC LIMIT 1),
                (SELECT count(*) FROM orchestration_v2_projection_subagents s
                  WHERE s.thread_id=t.thread_id AND s.status IN ('pending','running','waiting')),
-               (SELECT json_object('ownerThreadID', q.thread_id, 'type', i.type,
+               (SELECT json_object('ownerThreadID', q.thread_id, 'askedAt', q.created_at, 'type', i.type,
                        'prompt', substr(json_extract(i.payload_json,'$.prompt'),1,4000),
                        'questions', json_extract(i.payload_json,'$.questions'))
                   FROM orchestration_v2_projection_runtime_requests q
@@ -102,6 +102,7 @@ struct T3SessionScan {
             else if !alive { session.activity = "T3 offline · last saved update" }
             if let request, let data = request.data(using: .utf8),
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                session.askedAt = date(object["askedAt"] as? String)
                 session.responseThreadID = object["ownerThreadID"] as? String
                 // Request state and visible prompts are separate T3 projection records.
                 // Structured answers and permission decisions remain in T3.

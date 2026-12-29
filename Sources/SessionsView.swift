@@ -19,6 +19,7 @@ struct SessionsPane: View {
     @State private var showFullResponse = false
     @State private var hoveredID: String?
     @State private var showBobotSetup = false
+    @State private var showSnoozed = false
     @State private var keyboardID: String?
     @State private var keyboardIndex: Int?
     @State private var triageOrder: [String] = []
@@ -39,17 +40,17 @@ struct SessionsPane: View {
         return jobScope.map { newest.filter($0) } ?? newest
     }
     private var links: [SessionItem] { linkScope.map { scope in store.sessions.filter { scope($0.id) } } ?? store.sessions }
-    private var bobotQuestions: [BobotJob] { jobs.filter { $0.pendingQuestion != nil } }
+    private var bobotQuestions: [BobotJob] { jobs.filter { $0.pendingQuestion != nil && browser.snoozedUntil($0) == nil } }
     private var bobotActive: [BobotJob] { jobs.filter { !$0.terminal && $0.pendingQuestion == nil } }
     private var bobotDone: [BobotJob] { jobs.filter(\.terminal) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let job = jobs.first(where: { $0.id == selectedBobotID }) {
-                detailBar(title: browser.collection.title, current: "bobot:\(job.id)", openTitle: nil, open: nil)
+                detailBar(title: browser.collection.title, current: "bobot:\(job.id)", entry: .job(job), openTitle: nil, open: nil)
                 BobotJobDetail(job: job, bobot: bobot).padding(.horizontal, 8)
             } else if let session = selected {
-                detailBar(title: browser.collection.title, current: session.id, openTitle: session.openTitle, open: { open(session) })
+                detailBar(title: browser.collection.title, current: session.id, entry: .session(session), openTitle: session.openTitle, open: { open(session) })
                 detail(session).padding(.horizontal, 8)
             } else {
                 toolbar.padding(.horizontal, 8).padding(.bottom, 6)
@@ -71,9 +72,15 @@ struct SessionsPane: View {
                 .onKeyPress(.return) { guard let id = keyboardRow else { return .ignored }; openFromList(id); return .handled }
                 .onKeyPress(characters: CharacterSet(charactersIn: "eE")) { _ in
                     guard let id = keyboardRow, let session = sessions.first(where: { $0.id == id }) else { return .ignored }
-                    if session.awaitingReply && !session.needsInput { browser.handle(session); return .handled }
+                    if session.asksYou && !session.needsInput { browser.handle(session); return .handled }
                     guard !browser.isRead(session) else { return .ignored }
                     browser.read(session); return .handled
+                }
+                .onKeyPress(characters: CharacterSet(charactersIn: "sS")) { _ in
+                    guard browser.collection == .recent, let id = keyboardRow else { return .ignored }
+                    if let entry = snoozed.first(where: { $0.id == id }) { wake(entry); return .handled }
+                    guard let entry = asks.flatMap(\.entries).first(where: { $0.id == id }) else { return .ignored }
+                    snooze(entry, until: SnoozeOption.nextMorning()); return .handled
                 }
                 .onAppear { listFocused = true }
                 }
@@ -139,6 +146,63 @@ struct SessionsPane: View {
         }
     }
 
+    /// Put off for now, soonest first.
+    private var snoozed: [InboxEntry] {
+        let entries = sessions.filter { $0.snoozed && !connection.busyIDs.contains($0.id) }.map(InboxEntry.session)
+            + jobs.filter { browser.snoozedUntil($0) != nil }.map(InboxEntry.job)
+        return entries.sorted { (snoozedUntil($0) ?? .distantFuture) < (snoozedUntil($1) ?? .distantFuture) }
+    }
+    private func snoozedUntil(_ entry: InboxEntry) -> Date? {
+        switch entry { case .session(let session): return session.snoozed ? session.snoozedUntil : nil; case .job(let job): return browser.snoozedUntil(job) }
+    }
+    private func asksYou(_ entry: InboxEntry) -> Bool {
+        switch entry { case .session(let session): return session.asksYou && !connection.busyIDs.contains(session.id); case .job(let job): return job.pendingQuestion != nil }
+    }
+    private func snooze(_ entry: InboxEntry, until date: Date) {
+        switch entry { case .session(let session): browser.snooze(session, until: date); case .job(let job): browser.snooze(job, until: date) }
+    }
+    private func wake(_ entry: InboxEntry) {
+        switch entry { case .session(let session): browser.wake(session); case .job(let job): browser.wake(job) }
+    }
+    @ViewBuilder private func snoozeItems(_ entry: InboxEntry, then: @escaping () -> Void = {}) -> some View {
+        if snoozedUntil(entry) != nil {
+            Button("Wake now") { wake(entry) }
+            Divider()
+        }
+        ForEach(SnoozeOption.options()) { option in Button(option.title) { snooze(entry, until: option.date); then() } }
+    }
+    private func snoozeMenu(_ entry: InboxEntry, then: @escaping () -> Void = {}) -> some View {
+        Menu { snoozeItems(entry, then: then) } label: { Image(systemName: "clock").font(.system(size: 12, weight: .medium)).frame(width: 26, height: 24) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().foregroundColor(muted).tint(muted).bistPointingHand()
+            .accessibilityLabel("Snooze").help("Snooze")
+    }
+    @ViewBuilder private var snoozedFooter: some View {
+        let snoozed = self.snoozed
+        if !snoozed.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Divider().padding(.vertical, 10)
+                BistButton(focusRadius: 6) { showSnoozed.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock").font(.system(size: 11))
+                        Text("Snoozed").font(.system(size: 12))
+                        Text("\(snoozed.count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundColor(faint)
+                            .rotationEffect(.degrees(showSnoozed ? 90 : 0))
+                    }.foregroundColor(muted).frame(height: 24).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Snoozed, \(snoozed.count)").accessibilityValue(showSnoozed ? "Expanded" : "Collapsed")
+            }.padding(.horizontal, 8)
+            if showSnoozed {
+                ForEach(snoozed) { entry in
+                    switch entry {
+                    case .session(let session): row(session, kind: .snoozed)
+                    case .job(let job): bobotRow(job, kind: .snoozed)
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var inbox: some View {
         let asks = self.asks
         if asks.isEmpty {
@@ -161,6 +225,7 @@ struct SessionsPane: View {
                 }
             }
         }
+        snoozedFooter
     }
 
     @ViewBuilder private var activity: some View {
@@ -221,7 +286,7 @@ struct SessionsPane: View {
     /// Display order of the current list, so arrows and Next match what you see.
     private var visibleOrder: [String] {
         switch browser.collection {
-        case .recent: return asks.flatMap { $0.entries.map(\.id) }
+        case .recent: return asks.flatMap { $0.entries.map(\.id) } + (showSnoozed ? snoozed.map(\.id) : [])
         case .activity:
             let sections = browser.recentSections(sessions, running: connection.busyIDs)
             let bobotID: (BobotJob) -> String = { "bobot:\($0.id)" }
@@ -295,7 +360,7 @@ struct SessionsPane: View {
     private func row(_ session: LocalAgentSession, kind: SessionRowKind, tint: Color? = nil) -> some View {
         let hovered = hoveredID == session.id || (hoveredID == nil && keyboardID == session.id && listFocused)
         return BistButton(focusRadius: 7) { openFromList(session.id) } label: {
-            SessionRow(kind: kind, title: SessionText.plain(session.title), meta: session.meta(showingProvider: kind != .running),
+            SessionRow(kind: kind, title: SessionText.plain(session.title), meta: snoozeMeta(.session(session)) ?? session.meta(showingProvider: kind != .running),
                        excerpt: excerpt(session, kind: kind), date: session.modifiedAt, hovered: hovered,
                        showsActions: hovered && kind != .running, source: kind == .running ? SessionSource(session.provider) : nil, tint: tint)
         }.buttonStyle(.plain)
@@ -314,8 +379,10 @@ struct SessionsPane: View {
             .accessibilityHint(kind == .running ? "Opens the running session" : kind == .needsYou ? "Opens this question" : kind == .unread ? "Opens and archives this update" : "Opens this session")
     }
 
+    private func snoozeMeta(_ entry: InboxEntry) -> String? { snoozedUntil(entry).map { "Back \(SnoozeOption.text($0))" } }
+
     private func excerpt(_ session: LocalAgentSession, kind: SessionRowKind) -> String {
-        if kind == .needsYou, let question = session.question ?? SessionDigest.question(session.preview) { return SessionText.plain(question) }
+        if kind == .needsYou || kind == .snoozed, let question = session.question ?? SessionDigest.question(session.preview) { return SessionText.plain(question) }
         let text = SessionText.plain(session.activity)
         return text.isEmpty ? "No messages yet" : text
     }
@@ -327,6 +394,8 @@ struct SessionsPane: View {
             } else if kind == .needsYou && !session.needsInput {
                 iconButton("checkmark", label: "Doesn’t need me") { browser.handle(session) }.help("Doesn’t need me")
             }
+            if kind == .needsYou { snoozeMenu(.session(session)) }
+            if kind == .snoozed { iconButton("bell", label: "Wake now") { browser.wake(session) }.help("Wake now") }
             iconButton(session.threadID == nil ? "terminal" : "arrow.up.forward.app", label: session.openTitle) { open(session) }
                 .help(session.openTitle)
         }.padding(2).background(ivory.opacity(0.92), in: RoundedRectangle(cornerRadius: 7))
@@ -337,6 +406,7 @@ struct SessionsPane: View {
         Button(session.openTitle) { open(session) }
         if kind == .unread { Button("Mark as Read") { browser.read(session) } }
         if kind == .needsYou && !session.needsInput { Button("Doesn’t Need Me") { browser.handle(session) } }
+        if kind == .needsYou || kind == .snoozed { Menu("Snooze") { snoozeItems(.session(session)) } }
         if let projects { projectMenu(projects, current: projects.project(of: session)) { projects.setSession(session, project: $0) } }
         Divider()
         Button("Copy Workspace Path") {
@@ -356,12 +426,26 @@ struct SessionsPane: View {
     private func bobotRow(_ job: BobotJob, kind: SessionRowKind, tint: Color? = nil) -> some View {
         let id = "bobot:\(job.id)"
         let excerpt = job.pendingQuestion?.text ?? (job.state == "completed" ? (job.result ?? job.status) : job.status)
+        let hovered = hoveredID == id || (hoveredID == nil && keyboardID == id && listFocused)
+        let asking = kind == .needsYou || kind == .snoozed
         return BistButton(focusRadius: 7) { openFromList(id) } label: {
-            SessionRow(kind: kind, title: job.title, meta: kind == .running ? job.status : "Bobot · \(job.status)", excerpt: SessionText.plain(excerpt),
+            SessionRow(kind: kind, title: job.title, meta: snoozeMeta(.job(job)) ?? (kind == .running ? job.status : "Bobot · \(job.status)"), excerpt: SessionText.plain(excerpt),
                        date: Date(timeIntervalSince1970: job.updatedAt),
-                       hovered: hoveredID == id || (hoveredID == nil && keyboardID == id && listFocused), showsActions: false,
+                       hovered: hovered, showsActions: hovered && asking,
                        source: kind == .running ? .bobot : nil, tint: tint)
         }.buttonStyle(.plain).id(id)
+            .overlay(alignment: .topTrailing) {
+                if hovered && asking {
+                    Group {
+                        if kind == .snoozed { iconButton("bell", label: "Wake now") { browser.wake(job) }.help("Wake now") }
+                        else { snoozeMenu(.job(job)) }
+                    }.padding(2).background(ivory.opacity(0.92), in: RoundedRectangle(cornerRadius: 7)).padding(.top, 6).padding(.trailing, 6)
+                }
+            }
+            .contextMenu {
+                Button("Open") { openFromList(id) }
+                if asking { Menu("Snooze") { snoozeItems(.job(job)) } }
+            }
             .onHover { inside in
                 let nextHover = inside ? id : hoveredID == id ? nil : hoveredID
                 if hoveredID != nextHover { hoveredID = nextHover }
@@ -388,7 +472,7 @@ struct SessionsPane: View {
 
     // MARK: Detail
 
-    private func detailBar(title: String, current: String, openTitle: String?, open: (() -> Void)?) -> some View {
+    private func detailBar(title: String, current: String, entry: InboxEntry, openTitle: String?, open: (() -> Void)?) -> some View {
         let order = triageOrder.isEmpty ? visibleOrder : triageOrder
         let previous = SessionTriage.neighbor(of: current, in: order, step: -1).flatMap { order.contains(current) ? $0 : nil }
         let next = SessionTriage.neighbor(of: current, in: order, step: 1).flatMap { order.contains(current) ? $0 : nil }
@@ -408,6 +492,9 @@ struct SessionsPane: View {
                         .disabled(next == nil).opacity(next == nil ? 0.35 : 1).keyboardShortcut(.downArrow, modifiers: [.command, .option]).help("Next · ⌥⌘↓")
                 }
             }
+            if asksYou(entry) {
+                snoozeMenu(entry) { browser.selectedID = nil; selectedBobotID = nil; listFocused = true }
+            }
             if let openTitle, let open {
                 BistButton(focusRadius: 6, action: open) {
                     Label(openTitle, systemImage: "arrow.up.forward.app").font(.system(size: 12))
@@ -420,7 +507,7 @@ struct SessionsPane: View {
     private func detail(_ session: LocalAgentSession) -> some View {
         let busy = connection.busyIDs.contains(session.id)
         let summary = SessionDigest.summary(session.preview)
-        let question = session.awaitingReply ? session.question ?? SessionDigest.question(session.preview) : nil
+        let question = session.asksYou ? session.question ?? SessionDigest.question(session.preview) : nil
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(session.title).font(.system(size: 15, weight: .semibold)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
@@ -478,6 +565,8 @@ struct SessionsPane: View {
     @ViewBuilder private func statusLabel(_ session: LocalAgentSession, busy: Bool) -> some View {
         if busy {
             HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("Working").foregroundColor(ink) }
+        } else if session.snoozed, let date = session.snoozedUntil {
+            Text("Snoozed, back \(SnoozeOption.text(date))").foregroundColor(muted)
         } else if session.awaitingReply {
             Text("Needs your reply").foregroundColor(accent)
         } else {
@@ -526,7 +615,7 @@ struct SessionsPane: View {
 
     @ViewBuilder private func suggestions(_ session: LocalAgentSession) -> some View {
         let choices = session.requiresT3Response ? session.suggestedReplies
-            : session.awaitingReply ? SessionDigest.suggestions(session.preview) + ["What do you recommend, and why?"] : []
+            : session.asksYou ? SessionDigest.suggestions(session.preview) + ["What do you recommend, and why?"] : []
         if session.requiresT3Response {
             Text("This question needs T3’s answer controls.").font(.system(size: 11)).foregroundColor(muted)
         }
@@ -640,9 +729,9 @@ struct InboxGroup: Identifiable {
 }
 
 enum SessionRowKind {
-    case needsYou, running, unread, read
+    case needsYou, snoozed, running, unread, read
     var accessibilityPrefix: String {
-        switch self { case .needsYou: return "Needs you: "; case .running: return "Running: "; case .unread: return "Unread: "; case .read: return "" }
+        switch self { case .needsYou: return "Needs you: "; case .snoozed: return "Snoozed: "; case .running: return "Running: "; case .unread: return "Unread: "; case .read: return "" }
     }
 }
 
@@ -665,7 +754,7 @@ struct SessionRow: View {
             mark.frame(width: 14, height: 17)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(title).font(.system(size: 13, weight: kind == .read ? .regular : .semibold)).lineLimit(1)
+                    Text(title).font(.system(size: 13, weight: kind == .read || kind == .snoozed ? .regular : .semibold)).lineLimit(1)
                     Spacer(minLength: 4)
                     Text(SessionText.age(date))
                         .font(.system(size: 11)).monospacedDigit().foregroundColor(muted)
@@ -698,6 +787,7 @@ struct SessionRow: View {
     @ViewBuilder private var mark: some View {
         switch kind {
         case .needsYou: Image(systemName: "questionmark.circle.fill").font(.system(size: 13)).foregroundColor(tint ?? accent)
+        case .snoozed: Image(systemName: "clock").font(.system(size: 12)).foregroundColor(faint)
         case .running: ProgressView().controlSize(.mini).scaleEffect(0.85)
         case .unread: Circle().fill(ink).frame(width: 7, height: 7)
         case .read: Color.clear
