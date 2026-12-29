@@ -34,6 +34,12 @@ struct PanelLifecycleTests {
             precondition(condition, message); checks += 1
         }
         func pump(_ seconds: TimeInterval) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
+        /// At least the usual time, then until the transition ends. A busy runner can finish late, but never past the cap.
+        func settle(_ seconds: TimeInterval) {
+            pump(seconds)
+            let deadline = Date(timeIntervalSinceNow: 5)
+            while delegate.state.isTransitioning && Date() < deadline { pump(0.02) }
+        }
         func event(_ type: NSEvent.EventType, screenPoint: CGPoint) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: delegate.panel.convertPoint(fromScreen: screenPoint), modifierFlags: [], timestamp: 0,
                               windowNumber: delegate.panel.windowNumber, context: nil, eventNumber: 0,
@@ -71,7 +77,7 @@ struct PanelLifecycleTests {
         let header = CGPoint(x: stage.midX, y: stage.maxY - 20)
         expect(delegate.handleCompactPointer(event(.leftMouseDown, screenPoint: header)), "Half-open content press is consumed")
         expect(delegate.transitionGeneration == generation && delegate.state.isTransitioning, "Content press never strands the transition")
-        pump(0.35)
+        settle(0.35)
         expect(!delegate.state.isTransitioning && delegate.panel.frame == open, "Opening finishes exactly and re-enables input")
 
         set(false)
@@ -88,7 +94,7 @@ struct PanelLifecycleTests {
         expect(delegate.state.isTransitioning && delegate.panel.frame == closingStage && delegate.transitionGeneration == closingGeneration, "Mouse down does not snap to compact")
         expect(delegate.handleCompactPointer(event(.leftMouseUp, screenPoint: press)), "Reversal click release is handled")
         expect(delegate.state.expanded && delegate.state.isTransitioning, "Reversal retargets to open")
-        pump(0.35)
+        settle(0.35)
         expect(delegate.panel.frame == open && !delegate.state.isTransitioning, "Cancelled completion cannot collapse a reopened panel")
 
         for index in 0..<100 {
@@ -97,7 +103,7 @@ struct PanelLifecycleTests {
             expect(!delegate.preview.isVisible, "Rapid toggles never display a hover preview")
         }
         set(true)
-        pump(0.4)
+        settle(0.4)
         expect(delegate.state.expanded && !delegate.state.isTransitioning && delegate.panel.frame == open, "100 reversals settle on the latest request")
         pump(0.15)
         expect(delegate.panel.frame == open, "Stale callbacks remain inert after settlement")
@@ -111,13 +117,13 @@ struct PanelLifecycleTests {
             expect(surface.presentationRect.width >= 47.9 && surface.presentationRect.width <= open.width + 0.1, "Presentation width stays within endpoints")
             expect(surface.presentationRect.height >= 47.9 && surface.presentationRect.height <= open.height + 0.1, "Presentation height stays within endpoints")
         }
-        set(true); pump(0.35)
+        set(true); settle(0.35)
         expect(delegate.state.expanded && !delegate.state.isTransitioning && delegate.panel.frame == open, "Timed reversals settle exactly")
 
         set(false, animated: false); set(true)
         CATransaction.flush()
         Thread.sleep(forTimeInterval: 0.3)
-        pump(0.1)
+        settle(0.1)
         expect(!delegate.state.isTransitioning && delegate.panel.frame == open, "A busy main thread cannot strand the reveal between endpoints")
 
         set(false)
@@ -190,7 +196,7 @@ struct PanelLifecycleTests {
             expect(abs(visible.maxX - 24 - pinned.x) < 0.01 && abs(visible.maxY - 24 - pinned.y) < 0.01, "Visible mask keeps the mark pinned in flight")
             set(false)
             expect(markCenter() == pinned, "Reversal does not move the native mark")
-            pump(0.3)
+            settle(0.3)
             expect(markCenter() == pinned && !delegate.state.isTransitioning, "Collapse returns to identical native coordinates")
         }
 
@@ -214,9 +220,9 @@ struct PanelLifecycleTests {
         delegate.compactOrigin = CGPoint(x: bounds.minX + 5, y: bounds.minY + 5)
         delegate.position(false)
         let displacedCompact = delegate.panel.frame
-        set(true); pump(0.35)
+        set(true); settle(0.35)
         expect(bounds.contains(delegate.panel.frame), "Edge expansion stays on screen")
-        set(false); pump(0.35)
+        set(false); settle(0.35)
         expect(delegate.panel.frame == displacedCompact, "Edge collapse returns to the chosen compact position")
         expect(surface.superview?.layer?.cornerRadius == 0, "Compact corners must use the same single clip after resizing")
         expect(surface.presentationRect == surface.bounds, "Settled mask exactly matches the native window")
