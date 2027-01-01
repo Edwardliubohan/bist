@@ -816,6 +816,7 @@ struct BistView: View {
     @StateObject private var sync: BistSyncCoordinator
     @StateObject private var bobot: BobotStore
     @StateObject private var projects: ProjectStore
+    @State private var preloadExpandedPanel = false
     @State private var questionJob: BobotJob?
     @State private var shownQuestions = Set<String>()
     init(store: AppStore, state: PanelState, directory: URL, projects: ProjectStore? = nil) {
@@ -840,13 +841,16 @@ struct BistView: View {
         .overlay(alignment: .topTrailing) {
             // An overlay cannot impose the open page's minimum size on the
             // compact host. Its layout stays stable while the window reveals it.
-            expanded
-                .frame(width: state.openSize.width, height: state.openSize.height)
-                .opacity(state.reveal)
-                .allowsHitTesting(state.expanded && !state.isTransitioning)
-                .disabled(!state.expanded && !state.isTransitioning)
-                .accessibilityHidden(!state.expanded || state.isTransitioning)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            if state.expanded || preloadExpandedPanel {
+                expanded
+                    .frame(width: state.openSize.width, height: state.openSize.height)
+                    .opacity(state.reveal)
+                    .allowsHitTesting(state.expanded && !state.isTransitioning)
+                    .disabled(!state.expanded && !state.isTransitioning)
+                    .accessibilityHidden(!state.expanded || state.isTransitioning)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .transition(.identity)
+            }
         }
         .overlay(alignment: .topTrailing) { collapsed.padding(2) }
         .foregroundColor(ink).font(.system(size: 13))
@@ -880,6 +884,7 @@ struct BistView: View {
         .onAppear {
             syncPreviewPreferences(); syncSurfaceAppearance()
             state.saveDrafts = { [store, inspectorDrafts] in inspectorDrafts.saveAll(to: store) }
+            DispatchQueue.main.async { preloadExpandedPanel = true }
         }
         .task { await sync.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
