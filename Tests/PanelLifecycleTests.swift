@@ -16,6 +16,7 @@ struct PanelLifecycleTests {
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
         let delegate = AppDelegate(state: PanelState(preferences: preferences))
+        delegate.state.selectedTab = PanelTab.overview
         delegate.store = AppStore(directory: directory, demo: true)
         delegate.preview = PreviewPanelController(store: delegate.store)
         delegate.positionURL = directory.appendingPathComponent("panel-position.json")
@@ -60,11 +61,17 @@ struct PanelLifecycleTests {
         navigation.toggleSettings()
         expect(!navigation.showSettings && navigation.expanded, "Settings returns to open panel")
 
+        func hasScrollView(_ view: NSView) -> Bool {
+            view is NSScrollView || view.subviews.contains(where: hasScrollView)
+        }
         set(false, animated: false)
+        host.layoutSubtreeIfNeeded()
+        expect(!hasScrollView(host), "The first compact layout skips the hidden project and Today scroll views")
         if onScreen { delegate.panel.orderFrontRegardless(); pump(0.1) }
         expect(delegate.panel.frame == compact, "Compact native window is exactly 48 points")
         expect(host.frame.size == open.size, "SwiftUI retains its final reading size while compact")
         set(true)
+        expect(hasScrollView(host), "An immediate first open lays out the page before the reveal")
         let generation = delegate.transitionGeneration
         let stage = delegate.panel.frame
         expect(delegate.state.isTransitioning, "Opening starts a compositor transition")
